@@ -1,0 +1,29 @@
+# Environment & secrets
+.env
+config.json
+*.pyc
+__pycache__/
+.pytest_cache/
+
+# Data (contains PII, credentials, and login sessions)
+data/chrome_profile/
+data/chrome_profile_headless/
+data/gmail_credentials.json
+data/gmail_token.json
+data/*.db
+data/*.log
+data/.chromedriver_path
+data/debug/
+data/emails_to_send/
+data/attachments/
+data/dry_run_sample.json
+data/phase3_*
+
+# Local scratch scripts
+data/_check.py
+data/dry_run_check.py
+scripts/dry_run_check.py
+
+# IDE
+.vscode/
+.idea/
