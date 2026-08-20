@@ -14,14 +14,15 @@ from database import (
 from email_generator import generate_email
 from email_sender import (
     is_available, send_batch, send_email, send_test_email,
-    open_browser, disconnect as sender_disconnect,
     send_scheduled, get_token_status,
 )
+from browser_email import open_browser, disconnect as sender_disconnect
 from outlook_send import open_eml_folder, EML_DIR
 from config import (
     USE_OLLAMA, OLLAMA_MODEL,
     RESUME_PATH, TRANSCRIPT_PATH, TEST_EMAIL,
     FOLLOWUP_INTERVAL_DAYS, FOLLOWUP_MAX,
+    CONTACT_FIRST_NAME,
 )
 from followup_scheduler import schedule_initial_followup
 from followup_config import get_followup_config
@@ -99,7 +100,7 @@ with tab_connect:
         if st.button("Send Test Email", type="primary"):
             attachments = _get_attachments()
             body = (
-                "Hi Rahim,\n\n"
+                f"Hi {CONTACT_FIRST_NAME},\n\n"
                 "This is a test email from ResearchScout.\n\n"
                 f"Attachments: {'Yes (' + str(len(attachments)) + ' files)' if attachments else 'None'}\n\n"
                 "Best regards,\nResearchScout"
@@ -118,7 +119,7 @@ with tab_connect:
             if not ok:
                 with st.spinner("Saving as .eml fallback..."):
                     from outlook_send import send_email as eml_send
-                    ok2, msg2 = eml_send("Rahim", TEST_EMAIL, "ResearchScout Test", body, attachments)
+                    ok2, msg2 = eml_send(CONTACT_FIRST_NAME, TEST_EMAIL, "ResearchScout Test", body, attachments)
                 if ok2:
                     st.warning(f"Fell back to .eml: {msg2}")
                 else:
@@ -174,7 +175,7 @@ with tab_drafts:
                 for inv in approved:
                     if inv.get("email"):
                         pubs = get_publications(inv["id"])
-                        subject, body = generate_email(
+                        subject, body, _confidence = generate_email(
                             inv["name"], inv.get("title"),
                             inv.get("keywords"), inv.get("research_summary"),
                             pubs, department=inv.get("department", ""),
@@ -223,7 +224,7 @@ with tab_drafts:
                 if st.button(f"Generate", key=f"gen_{inv['id']}"):
                     with st.spinner("Generating email..."):
                         pubs = get_publications(inv["id"])
-                        subject, body = generate_email(
+                        subject, body, _confidence = generate_email(
                             inv["name"], inv.get("title"),
                             inv.get("keywords"), inv.get("research_summary"),
                             pubs, department=inv.get("department", ""),

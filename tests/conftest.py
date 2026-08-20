@@ -296,7 +296,7 @@ def sample_student_profile(db_conn):
            (name, skills, research_interests, top_courses, projects)
            VALUES (?, ?, ?, ?, ?)""",
         (
-            "Rahim Jeelani",
+            "Test Student",
             json.dumps(["Python", "R", "machine learning", "bioinformatics"]),
             json.dumps([{"topic": "computational biology", "confidence": 0.9}]),
             json.dumps([{"course": "CSC108 Python", "grade": "A"}]),

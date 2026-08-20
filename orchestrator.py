@@ -221,7 +221,7 @@ def process_followups():
         logger.warning("Kill-switch active — skipping follow-ups")
         return {"sent": 0, "skipped": 0, "failed": 0, "total_due": 0}
 
-    due = get_due_followups()
+    due = get_due_followups(claim=True)
     results = {"sent": 0, "skipped": 0, "failed": 0, "total_due": len(due)}
 
     for inv in due:
@@ -371,9 +371,14 @@ def _auto_send_draft(draft_id, match, recipient_email, subject, body):
 
             try:
                 from followup_scheduler import schedule_initial_followup
-                schedule_initial_followup(match.investigator_id, datetime.now())
-            except Exception:
-                pass
+                from config import FOLLOWUP_INTERVAL_DAYS
+                schedule_initial_followup(
+                    match.investigator_id,
+                    datetime.now().date().isoformat(),
+                    interval_days=FOLLOWUP_INTERVAL_DAYS,
+                )
+            except Exception as e:
+                logger.warning(f"Could not schedule initial follow-up for {match.name}: {e}")
 
             return True
         else:

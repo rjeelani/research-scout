@@ -9,7 +9,7 @@ DEFAULT_TEMPLATES = [
         "subject_template": "Undergraduate researcher — {topic} — {pi_last_name} Lab",
         "body_template": """Dear Professor {pi_last_name}:
 
-I recently read your paper "{paper_title}" and was particularly interested in {specific_finding}. As a first-year double majoring in Human Biology and Mathematics at UofT, I am eager to contribute to this line of research.
+I recently read your paper "{paper_title}" and was particularly interested in {specific_finding}. As an undergraduate student, I am eager to contribute to this line of research.
 
 {student_skills_paragraph}
 
@@ -24,7 +24,7 @@ Best regards,
         "subject_template": "Research interest — {pi_last_name} Lab",
         "body_template": """Dear Professor {pi_last_name}:
 
-I recently read your paper "{paper_title}" and was intrigued by {specific_finding}. As a first-year student in Human Biology, I am keen to gain hands-on research experience in this area.
+I recently read your paper "{paper_title}" and was intrigued by {specific_finding}. As an undergraduate student, I am keen to gain hands-on research experience in this area.
 
 {student_lab_paragraph}
 
@@ -39,7 +39,7 @@ Best regards,
         "subject_template": "Undergraduate interest — {pi_last_name} Lab",
         "body_template": """Dear Professor {pi_last_name}:
 
-Your paper "{paper_title}" caught my attention, particularly {specific_finding}. As a first-year Human Biology student interested in translational research, I would love to learn more about your work.
+Your paper "{paper_title}" caught my attention, particularly {specific_finding}. As an undergraduate student interested in translational research, I would love to learn more about your work.
 
 {student_clinical_paragraph}
 
@@ -54,7 +54,7 @@ Best regards,
         "subject_template": "Research opportunity — {pi_last_name} Lab",
         "body_template": """Dear Professor {pi_last_name}:
 
-I recently read your paper "{paper_title}" and was fascinated by the methodological approach to {specific_finding}. As a first-year Mathematics and Human Biology double major, I am drawn to the quantitative aspects of your research.
+I recently read your paper "{paper_title}" and was fascinated by the methodological approach to {specific_finding}. As an undergraduate student, I am drawn to the quantitative aspects of your research.
 
 {student_stats_paragraph}
 
@@ -69,7 +69,7 @@ Best regards,
         "subject_template": "Research inquiry — {pi_last_name}",
         "body_template": """Dear Professor {pi_last_name}:
 
-I recently came across your work and found it genuinely compelling. As a first-year student double majoring in Human Biology and Mathematics at UofT, I am eager to explore research opportunities in your lab.
+I recently came across your work and found it genuinely compelling. As an undergraduate student, I am eager to explore research opportunities in your lab.
 
 {student_general_paragraph}
 

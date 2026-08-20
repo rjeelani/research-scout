@@ -106,10 +106,9 @@ def cmd_discover_emails(args):
     table = Table(box=box.ROUNDED, border_style="cyan")
     table.add_column("Metric", style="bold")
     table.add_column("Count", justify="right")
-    table.add_row("Total PIs", str(results.get("total", 0)))
-    table.add_row("Emails found", f"[green]{results.get('emails_found', 0)}[/green]")
-    table.add_row("Skipped", str(results.get("skipped", 0)))
-    table.add_row("Failed", f"[red]{results.get('failed', 0)}[/red]")
+    table.add_row("PIs checked", str(results.get("checked", 0)))
+    table.add_row("Emails found", f"[green]{results.get('found', 0)}[/green]")
+    table.add_row("Verified strategies", str(dict(results.get("strategies", {}))))
     console.print(table)
 
 

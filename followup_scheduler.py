@@ -1,9 +1,17 @@
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from database import get_connection
 
 
+def _as_date(value):
+    if isinstance(value, datetime):
+        return value.date()
+    if isinstance(value, date):
+        return value
+    return date.fromisoformat(value)
+
+
 def schedule_initial_followup(investigator_id, date_sent, interval_days=7, max_followups=2):
-    next_date = (date.fromisoformat(date_sent) + timedelta(days=interval_days)).isoformat()
+    next_date = (_as_date(date_sent) + timedelta(days=interval_days)).isoformat()
     conn = get_connection()
     cursor = conn.cursor()
     cursor.execute("""
@@ -19,22 +27,26 @@ def schedule_initial_followup(investigator_id, date_sent, interval_days=7, max_f
 
 
 def schedule_next_followup(investigator_id, interval_days=7, max_followups=2):
+    """Advance the follow-up schedule after one has been sent.
+
+    Assumes followup_count was already incremented for this send. When the new
+    count reaches max_followups, the schedule is ended (NULL).
+    """
     conn = get_connection()
     cursor = conn.cursor()
     cursor.execute("""
         UPDATE pipeline_status
-        SET followup_count = followup_count + 1,
-            next_followup_date = CASE
-                WHEN followup_count + 1 >= ? THEN NULL
-                ELSE date('now', '+' || ? || ' days')
-            END
+        SET next_followup_date = CASE
+            WHEN followup_count >= ? THEN NULL
+            ELSE date('now', '+' || ? || ' days')
+        END
         WHERE investigator_id = ?
     """, (max_followups, interval_days, investigator_id))
     conn.commit()
     conn.close()
 
 
-def get_due_followups():
+def get_due_followups(claim=False):
     conn = get_connection()
     cursor = conn.cursor()
     cursor.execute("""
@@ -54,7 +66,7 @@ def get_due_followups():
     """, (date.today().isoformat(),))
     rows = cursor.fetchall()
 
-    if rows:
+    if rows and claim:
         inv_ids = [r["id"] for r in rows]
         placeholders = ",".join("?" * len(inv_ids))
         cursor.execute(f"""

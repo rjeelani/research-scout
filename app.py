@@ -4,6 +4,7 @@ import os
 sys.path.insert(0, os.path.dirname(__file__))
 
 from database import init_db
+from config import CONTACT_NAME, STUDENT_PROGRAM, STUDENT_MAJOR
 
 st.set_page_config(
     page_title="ResearchScout — Research Opportunity Pipeline",
@@ -17,8 +18,8 @@ init_db()
 st.sidebar.title("🔬 ResearchScout")
 st.sidebar.markdown("PI discovery & cold email pipeline")
 st.sidebar.markdown("---")
-st.sidebar.markdown("**Rahim Jeelani**")
-st.sidebar.markdown("UTSC — Human Biology + Math")
+st.sidebar.markdown(f"**{CONTACT_NAME}**")
+st.sidebar.markdown(f"{STUDENT_PROGRAM or 'Undergraduate'} — {STUDENT_MAJOR or 'Open to research opportunities'}")
 st.sidebar.markdown("---")
 
 st.sidebar.markdown(
@@ -36,7 +37,7 @@ Use the sidebar pages to:
 )
 
 st.sidebar.markdown("---")
-st.sidebar.caption("v1.0 — Built for UTSC research")
+st.sidebar.caption("v1.0 — ResearchScout pipeline")
 
 st.title("🔬 ResearchScout")
 st.markdown(
@@ -44,8 +45,8 @@ st.markdown(
 Welcome to **ResearchScout** — your automated research opportunity finder.
 
 This tool discovers Principal Investigators (PIs) across UofT campuses and
-affiliated hospitals, scores them by relevance to your Human Biology + Math
-background, and generates personalized cold email drafts.
+affiliated hospitals, scores them by relevance to your research background,
+and generates personalized cold email drafts.
 
 ### Quick Start
 1. **Discover** → Run scrapers to find PIs

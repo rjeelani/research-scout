@@ -9,11 +9,18 @@ CONTACT_STUDENT_NUMBER = os.getenv("STUDENT_NUMBER", "")
 CONTACT_PHONE = os.getenv("PHONE", "")
 CONTACT_EMAIL = os.getenv("EMAIL", "")
 
+CONTACT_FIRST_NAME = (CONTACT_NAME.split()[0] if CONTACT_NAME else "").strip() or "there"
+
 TEST_EMAIL = os.getenv("TEST_EMAIL", "")
 
+STUDENT_YEAR = os.getenv("STUDENT_YEAR", "")
+STUDENT_MAJOR = os.getenv("STUDENT_MAJOR", "")
+STUDENT_PROGRAM = os.getenv("STUDENT_PROGRAM", "")
+STUDENT_SKILLS = os.getenv("STUDENT_SKILLS", "")
+
 DATA_DIR = os.path.join(os.path.dirname(__file__), "data")
-RESUME_PATH = os.path.join(DATA_DIR, "attachments", "Resume - Rahim Jeelani.pdf")
-TRANSCRIPT_PATH = os.path.join(DATA_DIR, "attachments", "Transcript - Rahim Jeelani.pdf")
+RESUME_PATH = os.path.join(DATA_DIR, "attachments", "Resume.pdf")
+TRANSCRIPT_PATH = os.path.join(DATA_DIR, "attachments", "Transcript.pdf")
 
 BIO_MATH_KEYWORDS = [
     "bioinformatics", "computational biology", "mathematical biology",
@@ -61,6 +68,12 @@ ENRICHMENT_BATCH_SIZE = _config.get("enrichment_batch_size", 50)
 DRY_RUN = _config.get("dry_run", True)
 TEST_MODE = _config.get("test_mode", False)
 TEST_EMAIL = _config.get("test_email", TEST_EMAIL)
+RESUME_PATH = _config.get("resume_path", RESUME_PATH)
+TRANSCRIPT_PATH = _config.get("transcript_path", TRANSCRIPT_PATH)
+STUDENT_YEAR = _config.get("student_year", STUDENT_YEAR)
+STUDENT_MAJOR = _config.get("student_major", STUDENT_MAJOR)
+STUDENT_PROGRAM = _config.get("student_program", STUDENT_PROGRAM)
+STUDENT_SKILLS = _config.get("student_skills", STUDENT_SKILLS)
 DAEMON_INTERVAL_MINUTES = _config.get("daemon_interval_minutes", 30)
 REAUTH_NOTIFICATION_INTERVAL_HOURS = _config.get("reauth_notification_interval_hours", 6)
 MIN_EMAIL_CONFIDENCE_SCORE = _config.get("min_email_confidence_score", 0.55)
@@ -80,9 +93,14 @@ def get_config():
     """Return all config values as a dict."""
     return {
         "contact_name": CONTACT_NAME,
+        "contact_first_name": CONTACT_FIRST_NAME,
         "contact_student_number": CONTACT_STUDENT_NUMBER,
         "contact_phone": CONTACT_PHONE,
         "contact_email": CONTACT_EMAIL,
+        "student_year": STUDENT_YEAR,
+        "student_major": STUDENT_MAJOR,
+        "student_program": STUDENT_PROGRAM,
+        "student_skills": STUDENT_SKILLS,
         "test_email": TEST_EMAIL,
         "data_dir": DATA_DIR,
         "resume_path": RESUME_PATH,

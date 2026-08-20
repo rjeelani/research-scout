@@ -10,6 +10,8 @@ data/chrome_profile/
 data/chrome_profile_headless/
 data/gmail_credentials.json
 data/gmail_token.json
+data/owa_token.json
+data/tokens/
 data/*.db
 data/*.log
 data/.chromedriver_path
@@ -18,6 +20,8 @@ data/emails_to_send/
 data/attachments/
 data/dry_run_sample.json
 data/phase3_*
+data/kill_switch
+data/automation.log
 
 # Local scratch scripts
 data/_check.py

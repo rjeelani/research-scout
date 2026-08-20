@@ -74,8 +74,10 @@ class TestIsAvailable:
 
 
 class TestGetAccountEmail:
-    def test_returns_sender_email(self):
+    def test_returns_sender_email(self, monkeypatch):
         import gmail_sender
+        import config
+        monkeypatch.setitem(config._config, "sender_email", "student@example.com")
         email = gmail_sender.get_account_email()
         assert isinstance(email, str)
         assert "@" in email

@@ -27,3 +27,40 @@ def test_bounce_rate_zero(mock_db):
     from rate_limiter import get_bounce_rate
     rate = get_bounce_rate()
     assert rate == 0.0
+
+def test_logged_send_counts_today(mock_db):
+    """Regression: log_email_event stores a full ISO timestamp so today's
+    sends are actually counted by the daily/hourly checks (rate limits were
+    previously never enforced due to a date-only vs datetime mismatch)."""
+    from database import log_email_event
+    from rate_limiter import get_daily_send_count, get_hourly_send_count
+    inv_id = _seed_investigator(mock_db)
+    log_email_event(inv_id, "sent")
+    assert get_daily_send_count() == 1
+    assert get_hourly_send_count() == 1
+
+def test_check_rate_limit_enforced_when_limit_hit(mock_db):
+    """Regression: once the daily ceiling is reached, sends must be blocked."""
+    from database import log_email_event
+    from unittest.mock import patch
+    inv_id = _seed_investigator(mock_db)
+    log_email_event(inv_id, "sent")
+    with patch("config.MAX_EMAILS_PER_DAY", 1):
+        from rate_limiter import check_rate_limit
+        ok, msg = check_rate_limit()
+    assert ok is False
+    assert "Daily limit" in msg
+
+
+def _seed_investigator(mock_db):
+    cursor = mock_db.cursor()
+    cursor.execute("INSERT INTO institutions (name, type) VALUES (?, ?)", ("TestU", "test"))
+    inst_id = cursor.lastrowid
+    cursor.execute(
+        """INSERT INTO investigators (name, title, email, department, institution_id, lab_status, score)
+           VALUES (?, ?, ?, ?, ?, ?, ?)""",
+        ("Dr. Rate", "Professor", "rate@test.com", "CS", inst_id, "accepting", 80.0),
+    )
+    inv_id = cursor.lastrowid
+    mock_db.commit()
+    return inv_id

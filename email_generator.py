@@ -2,9 +2,36 @@ import re
 import json
 import logging
 import requests
-from config import CONTACT_NAME, CONTACT_STUDENT_NUMBER, CONTACT_PHONE, CONTACT_EMAIL, SENDER_EMAIL, OLLAMA_MODEL, OLLAMA_BASE_URL
+from config import (
+    CONTACT_NAME, CONTACT_STUDENT_NUMBER, CONTACT_PHONE, CONTACT_EMAIL, SENDER_EMAIL,
+    OLLAMA_MODEL, OLLAMA_BASE_URL,
+    STUDENT_YEAR, STUDENT_MAJOR, STUDENT_PROGRAM, STUDENT_SKILLS,
+)
 
 logger = logging.getLogger(__name__)
+
+
+def _student_context():
+    year = (STUDENT_YEAR or "").strip()
+    major = (STUDENT_MAJOR or "").strip()
+    program = (STUDENT_PROGRAM or "").strip()
+    skills = (STUDENT_SKILLS or "").strip()
+
+    year_descriptor = year or "undergraduate"
+    major_line = f"Major: {major}" if major else "Major: Not specified (leave generic)"
+    program_generic = program or "your institution"
+    interests_note = (
+        f"Major/Interests: {major}. Skills: {skills}."
+        if major or skills
+        else "Major/Interests: Not specified. Skills: Pick 1-2 generic skills that match the PI's work."
+    )
+    return {
+        "year": year_descriptor,
+        "major_line": major_line,
+        "interests_note": interests_note,
+        "program": program,
+        "program_generic": program_generic,
+    }
 
 _BANNED_PHRASES = [
     "i came across", "i would love to", "i am passionate", "it would be an honor",
@@ -376,10 +403,15 @@ def _generate_ollama_email(pi_name, department, research_summary, publications, 
     }
     field_injection = field_injections.get(field_type, field_injections["general"])
 
-    prompt = f"""You are writing a cold email from a first-year undergraduate student to a research professor. The student is genuinely interested in the professor's work but is NOT an expert. Write like a real student — curious, concise, slightly informal, but respectful.
+    ctx = _student_context()
+    ctx_year = ctx["year"]
+    major_line_ctx = ctx["major_line"]
+    interests_note = ctx["interests_note"]
+
+    prompt = f"""You are writing a cold email from an undergraduate student to a research professor. The student is genuinely interested in the professor's work but is NOT an expert. Write like a real student — curious, concise, slightly informal, but respectful.
 
 WRITING STYLE (non-negotiable):
-- Write like a first-year undergrad, NOT like a professor or graduate student
+- Write like an undergrad, NOT like a professor or graduate student
 - Use simple, direct language — no academic jargon or formal phrases
 - Sound genuinely curious, not overly enthusiastic or desperate
 - Keep it short — professors skim emails in 8-12 seconds
@@ -392,22 +424,22 @@ RULES YOU NEVER BREAK:
 4. Never mention the PI's university name in the opening
 5. Never summarize the resume — it is attached
 6. Reference ONE specific paper with a concrete detail from the abstract — not just the title
-7. End with ONE question that a first-year student would actually ask — something they're genuinely curious about after reading the paper
+7. End with ONE question that an undergrad would actually ask — something they're genuinely curious about after reading the paper
 8. The subject line should be specific and short — never "Research Opportunity Inquiry" or "Interest in Your Lab"
 9. Write at a high school reading level — simple words, short sentences
 10. Never ask for a meeting in the first email
 11. Address the PI directly — "your paper", "your work" — never "Dr. X's research"
 12. EMAIL STRUCTURE (exactly 3-4 sentences):
     Sentence 1 (Hook): Reference the paper and why it caught your attention. Be specific but simple. Example: "I read your paper on [topic] and the part about [specific finding] was really interesting to me because [simple reason]." Use "your" not their name.
-    Sentence 2 (Bridge): One sentence about yourself. Keep it real — don't list every skill. Pick 1-2 relevant things. Example: "I'm a first-year student studying [topic] and I've been working with [1-2 tools/languages]."
+    Sentence 2 (Bridge): One sentence about yourself. Keep it real — don't list every skill. Pick 1-2 relevant things. Example: "I'm a {year_descriptor} studying [topic] and I've been working with [1-2 tools/languages]."
     Sentence 3 (Question): Ask something you'd actually want to know. Not a trick question, not a hypothetical — something practical. What would happen if...? How did you...? Why did you...? Keep it simple and genuine.
-    Sentence 4 (Ask): Directly ask if they have any research positions available for an undergraduate student. Example: "Do you have any openings for an undergrad like me to get involved?" or "Are there any opportunities for a first-year student to join your lab?" Keep it casual and direct.
+    Sentence 4 (Ask): Directly ask if they have any research positions available for an undergraduate student. Example: "Do you have any openings for an undergrad like me to get involved?" or "Are there any opportunities for a {year_descriptor} to join your lab?" Keep it casual and direct.
 13. QUESTION GROUNDING: The question must come from something specific in the paper — a method, result, or limitation. But phrase it like a curious student, not an expert. "How did you handle X?" is better than "What methodological approach did you employ to address X?"
 14. PAPER TITLE INTEGRITY: Use the EXACT paper title from the section below. Copy it character-for-character. Do NOT abbreviate or truncate.
 15. DO NOT HALLUCINATE: Never invent author names, journal names, or paper titles. Only use information explicitly provided in the data below. If you reference a paper, use the exact title provided. Do not make up details about who wrote the paper or where it was published.
 {f"15. This PI has NO publications in our database. Do NOT reference any specific paper. Focus ONLY on their stated research interests." if not publications else ""}
 
-YOUR MENTAL MODEL: You are a first-year student who found an interesting paper and wants to learn more. You're not begging for a position — you're genuinely curious about their work and want to ask a question. The professor should feel like "this student actually read my paper" not "this student used ChatGPT."
+YOUR MENTAL MODEL: You are an undergraduate student who found an interesting paper and wants to learn more. You're not begging for a position — you're genuinely curious about their work and want to ask a question. The professor should feel like "this student actually read my paper" not "this student used ChatGPT."
 
 Write a cold email from an undergraduate student to a research PI. Use ALL of the data below. Every field must influence the output.
 
@@ -433,10 +465,11 @@ Why Relevant to Student: {relevance}
 
 === STUDENT PROFILE ===
 Name: {student_profile.get('name', CONTACT_NAME) if student_profile else CONTACT_NAME}
-Year: First-year undergraduate
-Major: Human Biology + Math double major
+Year: {ctx_year}
+{major_line_ctx}
+{interests_note}
 Skills: Pick 1-2 most relevant to this PI's work. Do NOT list all skills.
-Research Experience: First-year student, no prior lab experience (be honest)
+Research Experience: {ctx_year} student, no prior lab experience (be honest)
 Availability: Can start immediately, flexible schedule
 
 === MATCHING CONTEXT ===
@@ -549,7 +582,12 @@ def _generate_template_email(pi_name, department, research_summary, publications
         body = f"Your research in {department or 'your field'} caught my attention."
 
     # Add a simple bridge
-    bridge = "I'm a first-year student studying Human Biology and Math, and I've been working with Python and R."
+    ctx = _student_context()
+    skills = (STUDENT_SKILLS or "Python and R").strip()
+    major = (STUDENT_MAJOR or "").strip()
+    year = (STUDENT_YEAR or "undergraduate").strip()
+    studying = f" studying {major}" if major else ""
+    bridge = f"I'm a {year} student{studying}, and I've been working with {skills}."
 
     # Add a direct ask
     ask = "Do you have any openings for an undergrad like me to get involved?"
@@ -588,18 +626,19 @@ def _generate_interest(research_summary, publications, student_profile, field_ty
     skills = json.loads(student_profile.get("skills", "[]") or "[]") if student_profile else []
     top_courses = json.loads(student_profile.get("top_courses", "[]") or "[]") if student_profile else []
 
-    skill_str = ", ".join(skills[:5]) if skills else "computational and analytical skills"
+    major = (STUDENT_MAJOR or "").strip() or "my field of study"
+    skill_str = ", ".join(skills[:5]) if skills else (STUDENT_SKILLS.strip() or "computational and analytical skills")
     course_str = ", ".join([c.get("course", "") for c in top_courses[:2]]) if top_courses else "relevant coursework"
 
     field_interests = {
         "computational": f"My coursework in {course_str} and experience with {skill_str} have prepared me to contribute to computational research in this area.",
         "wet_lab": f"My laboratory training and coursework in {course_str} have given me a strong foundation in the experimental approaches used in this field.",
-        "clinical": f"My background in Human Biology and exposure to clinical research through {course_str} has sparked my interest in translational research.",
+        "clinical": f"My background in {major} and exposure to clinical research through {course_str} has sparked my interest in translational research.",
         "statistics": f"My mathematical training in {course_str} and experience with {skill_str} align well with the quantitative approaches in your research.",
     }
 
     return field_interests.get(field_type,
-        f"My background in Human Biology and Mathematics, combined with experience in {skill_str}, has prepared me to contribute to research in this area."
+        f"My background in {major}, combined with experience in {skill_str}, has prepared me to contribute to research in this area."
     )
 
 
@@ -775,15 +814,24 @@ def generate_email(pi_name, pi_title, keywords, research_summary, publications,
     # Subject
     subject = f"Undergraduate Research Position Inquiry - {last_name} Lab"
 
+    ctx = _student_context()
+    year = (STUDENT_YEAR or "undergraduate").strip()
+    major = (STUDENT_MAJOR or "").strip()
+    program = (STUDENT_PROGRAM or "").strip()
+    skills = (STUDENT_SKILLS or "Python and R").strip()
+
+    studies = f" studying {major}" if major else ""
+    at_program = f" at {program}" if program else ""
+
     # Body
     body = f"""Dear Dr. {last_name},
 
-I'm a first-year undergraduate at the University of Toronto studying Human Biology and Mathematics, with hands-on experience in Python, R, machine learning, statistics, and bioinformatics. I'm actively looking for a research position and your lab's work {research_prep} {research_line} caught my attention.
+I'm a {year} student{at_program}{studies}, with hands-on experience in {skills}. I'm actively looking for a research position and your lab's work {research_prep} {research_line} caught my attention.
 
 Would you have any openings for an undergraduate researcher? I'm happy to discuss how my skills might be useful to your team.
 
 Best,
-Rahim Jeelani
+{CONTACT_NAME}
 {SENDER_EMAIL}"""
 
     return subject, body, 0.9

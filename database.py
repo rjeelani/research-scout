@@ -1,7 +1,10 @@
+import logging
 import sqlite3
 import os
-from datetime import date
+from datetime import date, datetime
 from config import DB_PATH
+
+logger = logging.getLogger(__name__)
 
 def get_connection():
     os.makedirs(os.path.dirname(DB_PATH), exist_ok=True)
@@ -10,6 +13,11 @@ def get_connection():
     conn.execute("PRAGMA journal_mode=WAL")
     conn.execute("PRAGMA busy_timeout=30000")
     return conn
+
+def _filter_columns(conn, table, kwargs):
+    """Return only kwargs whose keys are real columns of `table`, preventing SQL injection via dynamic column names."""
+    cols = {r["name"] for r in conn.execute(f"PRAGMA table_info({table})").fetchall()}
+    return {k: v for k, v in kwargs.items() if k in cols}
 
 def init_db():
     conn = get_connection()
@@ -83,25 +91,31 @@ def init_db():
         CREATE INDEX IF NOT EXISTS idx_investigators_score ON investigators(score);
         CREATE INDEX IF NOT EXISTS idx_pipeline_status_status ON pipeline_status(status);
     """)
-    _migrate_investigators(cursor)
-    _migrate_pipeline_followup(cursor)
-    _migrate_email_drafts(cursor)
-    _migrate_publications_enhanced(cursor)
-    _migrate_investigators_enhanced(cursor)
-    _init_followup_config(cursor)
-    _init_student_profiles(cursor)
-    _init_email_events(cursor)
-    _init_ab_tests(cursor)
-    _init_email_templates(cursor)
-    _init_decision_log(cursor)
-    _migrate_decision_log(cursor)
-    _migrate_email_drafts_confidence(cursor)
-    _migrate_investigators_grant_funding(cursor)
-    _init_linkedin_targets(cursor)
-    _migrate_email_drafts_sending_state(cursor)
-    cursor.execute("UPDATE email_drafts SET status = 'draft' WHERE status = 'sending'")
+    _run_migrations(cursor)
+    cursor.execute(
+        "UPDATE email_drafts SET status = 'draft' WHERE status = 'sending' "
+        "AND created_date IS NOT NULL AND created_date < date('now', '-1 day')"
+    )
     conn.commit()
     conn.close()
+
+def _run_migrations(cursor):
+    """Run schema migrations, tolerating concurrent-process races on ALTER TABLE."""
+    for mig in (
+        _migrate_investigators, _migrate_pipeline_followup, _migrate_email_drafts,
+        _migrate_publications_enhanced, _migrate_investigators_enhanced,
+        _init_followup_config, _init_student_profiles, _init_email_events,
+        _init_ab_tests, _init_email_templates, _init_decision_log,
+        _migrate_decision_log, _migrate_email_drafts_confidence,
+        _migrate_investigators_grant_funding, _init_linkedin_targets,
+        _migrate_email_drafts_sending_state,
+    ):
+        try:
+            mig(cursor)
+        except sqlite3.OperationalError as e:
+            if "duplicate column" not in str(e) and "already exists" not in str(e):
+                raise
+            logger.warning("Migration %s raced with another process (ignored): %s", mig.__name__, e)
 
 def _migrate_investigators(cursor):
     existing = [col[1] for col in cursor.execute("PRAGMA table_info(investigators)").fetchall()]
@@ -314,15 +328,15 @@ def _migrate_email_drafts_sending_state(cursor):
     existing = [col[1] for col in cursor.execute("PRAGMA table_info(email_drafts)").fetchall()]
     if "idempotency_key" not in existing:
         cursor.execute("ALTER TABLE email_drafts ADD COLUMN idempotency_key TEXT")
-        cursor.execute("""
-            CREATE UNIQUE INDEX IF NOT EXISTS idx_email_drafts_idempotency
-            ON email_drafts(idempotency_key)
-            WHERE idempotency_key IS NOT NULL
-        """)
     if "sent_by" not in existing:
         cursor.execute("ALTER TABLE email_drafts ADD COLUMN sent_by TEXT")
     if "email_source" not in existing:
         cursor.execute("ALTER TABLE email_drafts ADD COLUMN email_source TEXT")
+    cursor.execute("""
+        CREATE UNIQUE INDEX IF NOT EXISTS idx_email_drafts_idempotency
+        ON email_drafts(idempotency_key)
+        WHERE idempotency_key IS NOT NULL
+    """)
 
 
 def _migrate_decision_log(cursor):
@@ -378,6 +392,7 @@ def update_investigator(investigator_id, **kwargs):
     conn = get_connection()
     cursor = conn.cursor()
     import json as _json
+    kwargs = _filter_columns(conn, "investigators", kwargs)
     fields = []
     params = []
     for key, val in kwargs.items():
@@ -484,6 +499,8 @@ def claim_draft_for_sending(draft_id, sent_by="pipeline"):
         claimed = cursor.rowcount > 0
         return claimed
     except Exception:
+        logger.exception("claim_draft_for_sending failed for draft %s", draft_id)
+        conn.rollback()
         return False
     finally:
         conn.close()
@@ -857,6 +874,7 @@ def get_student_profile(profile_id):
 def update_student_profile(profile_id, **kwargs):
     conn = get_connection()
     cursor = conn.cursor()
+    kwargs = _filter_columns(conn, "student_profiles", kwargs)
     fields = []
     params = []
     for key, val in kwargs.items():
@@ -879,7 +897,7 @@ def log_email_event(investigator_id, event_type, email_variant=None, metadata=No
         INSERT INTO email_events (investigator_id, event_type, event_date, email_variant, metadata)
         VALUES (?, ?, ?, ?, ?)
     """, (
-        investigator_id, event_type, date.today().isoformat(),
+        investigator_id, event_type, datetime.now().isoformat(),
         email_variant, json.dumps(metadata) if metadata else None
     ))
     event_id = cursor.lastrowid
@@ -899,7 +917,7 @@ def get_email_events(investigator_id=None, event_type=None, limit=100):
     if event_type:
         query += " AND event_type = ?"
         params.append(event_type)
-    query += " ORDER BY event_date DESC LIMIT ?"
+    query += " ORDER BY event_date DESC, id DESC LIMIT ?"
     params.append(limit)
     cursor.execute(query, params)
     rows = cursor.fetchall()
@@ -942,6 +960,7 @@ def get_running_ab_tests():
 def update_ab_test(test_id, **kwargs):
     conn = get_connection()
     cursor = conn.cursor()
+    kwargs = _filter_columns(conn, "ab_tests", kwargs)
     fields = []
     params = []
     for key, val in kwargs.items():
