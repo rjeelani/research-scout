@@ -75,7 +75,8 @@ if st.button("🚀 Run Full Discovery", type="primary", use_container_width=True
         status_text.text(msg)
         progress_bar.progress(progress)
 
-    total = run_discovery(progress_callback=callback)
+    with st.spinner("Running discovery pipeline — this may take several minutes..."):
+        total = run_discovery(progress_callback=callback)
     st.success(f"Discovery complete! Found {total} investigators.")
     st.balloons()
 

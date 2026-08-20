@@ -1,9 +1,13 @@
 import re
 import json
+import logging
 from datetime import date
+from typing import Tuple, List, Dict, Optional
 from config import BIO_MATH_KEYWORDS
 
-KEYWORD_WEIGHTS = {
+logger = logging.getLogger(__name__)
+
+KEYWORD_WEIGHTS: Dict[str, float] = {
     "computational biology": 2.0,
     "bioinformatics": 2.0,
     "machine learning": 2.0,
@@ -56,7 +60,7 @@ KEYWORD_WEIGHTS = {
     "animal models": 1.0,
 }
 
-DEPARTMENT_TIERS = {
+DEPARTMENT_TIERS: Dict[int, List[str]] = {
     1: ["computer science", "biostatistics", "bioinformatics", "computational biology",
         "mathematics", "statistics", "data science", "machine learning"],
     2: ["biology", "molecular biology", "genetics", "neuroscience", "pharmacology",
@@ -65,7 +69,7 @@ DEPARTMENT_TIERS = {
         "public health", "epidemiology", "psychology", "neurology"],
 }
 
-SENIORITY_SCORES = {
+SENIORITY_SCORES: Dict[str, int] = {
     "assistant professor": 12,
     "associate professor": 10,
     "professor": 8,
@@ -80,9 +84,40 @@ SENIORITY_SCORES = {
 }
 
 
-def score_investigator(name, title, department, keywords_str, research_summary, publications,
-                       lab_status=None, h_index=None, email_verified=None, lab_members=None,
-                       grant_funding=None):
+def score_investigator(
+    name: str,
+    title: Optional[str],
+    department: Optional[str],
+    keywords_str: str,
+    research_summary: str,
+    publications: Optional[List[Dict]],
+    lab_status: Optional[str] = None,
+    h_index: Optional[int] = None,
+    email_verified: Optional[str] = None,
+    lab_members: Optional[str] = None,
+    grant_funding: Optional[str] = None,
+) -> Tuple[float, Dict[str, float], str, List[str]]:
+    """Score an investigator for relevance to computational biology research.
+
+    Evaluates research fit, title seniority, publication activity, department
+    tier, availability, and response likelihood.
+
+    Args:
+        name: Investigator's full name.
+        title: Academic title (e.g., "Assistant Professor").
+        department: Department name.
+        keywords_str: Comma-separated research keywords.
+        research_summary: Research summary text.
+        publications: List of publication dicts.
+        lab_status: "accepting", "full", or "unknown".
+        h_index: Google Scholar h-index if available.
+        email_verified: Email verification status.
+        lab_members: JSON string of lab members.
+        grant_funding: Grant/funding information.
+
+    Returns:
+        Tuple of (score, breakdown_dict, explanation, matched_keywords).
+    """
     text = " ".join(filter(None, [
         title or "",
         department or "",
@@ -92,10 +127,11 @@ def score_investigator(name, title, department, keywords_str, research_summary, 
         " ".join(p.get("abstract", "") for p in (publications or []) if p.get("abstract")),
     ])).lower()
 
-    breakdown = {}
+    breakdown: Dict[str, float] = {}
 
-    research_score = 0
-    matched_keywords = []
+    # Research fit
+    research_score = 0.0
+    matched_keywords: List[str] = []
     for kw in KEYWORD_WEIGHTS:
         if len(kw) > 2 and re.search(r'\b' + re.escape(kw.lower()) + r'\b', text):
             weight = KEYWORD_WEIGHTS[kw]
@@ -103,6 +139,7 @@ def score_investigator(name, title, department, keywords_str, research_summary, 
             matched_keywords.append(kw)
     breakdown["research_fit"] = min(40, research_score)
 
+    # Title seniority
     title_score = 0
     title_lower = (title or "").lower()
     for role, score in SENIORITY_SCORES.items():
@@ -113,6 +150,7 @@ def score_investigator(name, title, department, keywords_str, research_summary, 
         title_score = 5
     breakdown["title"] = min(10, title_score)
 
+    # Publication activity
     recent_cutoff = date.today().year - 3
     recent_pubs = [p for p in (publications or []) if (p.get("year") or 0) >= recent_cutoff]
     total_pubs = len(publications or [])
@@ -123,6 +161,7 @@ def score_investigator(name, title, department, keywords_str, research_summary, 
         pub_score += 1
     breakdown["publications"] = min(20, pub_score)
 
+    # Department tier
     dept_lower = (department or "").lower()
     dept_score = 0
     for tier, depts in DEPARTMENT_TIERS.items():
@@ -131,13 +170,12 @@ def score_investigator(name, title, department, keywords_str, research_summary, 
             break
     breakdown["department"] = dept_score
 
-    avail_score = 5
+    # Availability
+    avail_score = 5.0
     if lab_status == "accepting":
         avail_score = 15
     elif lab_status == "full":
         avail_score = 0
-    elif lab_status == "unknown":
-        avail_score = 5
 
     if grant_funding:
         avail_score += 3
@@ -152,7 +190,8 @@ def score_investigator(name, title, department, keywords_str, research_summary, 
 
     breakdown["availability"] = min(15, avail_score)
 
-    response_score = 5
+    # Response likelihood
+    response_score = 5.0
     if h_index and 10 <= h_index <= 40:
         response_score += 4
     elif h_index and h_index > 40:
@@ -168,7 +207,8 @@ def score_investigator(name, title, department, keywords_str, research_summary, 
 
     total = sum(breakdown.values())
 
-    explanation_parts = []
+    # Build explanation
+    explanation_parts: List[str] = []
     if matched_keywords:
         explanation_parts.append(f"Research alignment: {', '.join(matched_keywords[:5])}")
     if breakdown["availability"] >= 10:
@@ -183,13 +223,24 @@ def score_investigator(name, title, department, keywords_str, research_summary, 
     return min(100, total), breakdown, "; ".join(explanation_parts), matched_keywords
 
 
-def score_investigator_legacy(name, title, department, keywords_str, research_summary, publications):
+def score_investigator_legacy(
+    name: str,
+    title: Optional[str],
+    department: Optional[str],
+    keywords_str: str,
+    research_summary: str,
+    publications: Optional[List[Dict]],
+) -> Tuple[float, List[str]]:
+    """Legacy scoring function (kept for backward compatibility).
+
+    Uses a simpler keyword-matching approach without weighted scoring.
+    """
     text = " ".join(filter(None, [
         title or "", department or "", keywords_str or "", research_summary or "",
         " ".join(p.get("title", "") for p in (publications or []) if p.get("title")),
     ])).lower()
 
-    matched = []
+    matched: List[str] = []
     for kw in BIO_MATH_KEYWORDS:
         if len(kw) > 2 and re.search(re.escape(kw.lower()), text):
             matched.append(kw)

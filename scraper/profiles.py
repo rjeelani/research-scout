@@ -34,7 +34,18 @@ MEMBER_PATTERNS = [
 ]
 
 
-def enrich_profiles(batch_size=200):
+def enrich_profiles(batch_size: int = 200) -> int:
+    """Enrich investigator profiles with research keywords, lab info, and emails.
+
+    Fetches each investigator's profile page, extracts research content,
+    keywords, lab members, projects, and email addresses.
+
+    Args:
+        batch_size: Maximum number of profiles to process.
+
+    Returns:
+        Number of profiles successfully enriched.
+    """
     conn = get_connection()
     cursor = conn.cursor()
     cursor.execute("""

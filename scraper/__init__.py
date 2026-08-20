@@ -1,7 +1,30 @@
+import logging
+from typing import Dict, Optional
+
 from database import init_db, get_or_create_institution, insert_investigator, insert_publications, init_pipeline_status, get_connection
 from scoring import score_investigator
 
-def run_discovery(progress_callback=None):
+logger = logging.getLogger(__name__)
+
+
+def run_discovery(progress_callback=None) -> int:
+    """Run the full PI discovery pipeline.
+
+    Pipeline steps:
+    1. Scrape department pages (research-stream only)
+    2. Enrich profiles with research keywords
+    3. Verify emails against profile pages
+    4. Scan lab websites for student availability
+    5. Import USRA supervisors
+    6. Find hospital program contacts
+    7. PubMed enrichment
+
+    Args:
+        progress_callback: Optional callable(msg: str, progress: float) for UI updates.
+
+    Returns:
+        Total number of investigators in the database after discovery.
+    """
     init_db()
 
     steps = [
@@ -15,7 +38,7 @@ def run_discovery(progress_callback=None):
     ]
     total_steps = len(steps)
 
-    results = {}
+    results: Dict[str, int] = {}
     for i, (phase, msg) in enumerate(steps):
         if progress_callback:
             progress_callback(msg, i / total_steps)
@@ -45,7 +68,9 @@ def run_discovery(progress_callback=None):
             else:
                 count = 0
             results[phase] = count
+            logger.info(f"Discovery phase '{phase}' completed: {count} items")
         except Exception as e:
+            logger.error(f"Discovery phase '{phase}' failed: {e}")
             if progress_callback:
                 progress_callback(f"{msg} failed: {e}", (i + 1) / total_steps)
             results[phase] = 0
@@ -61,7 +86,12 @@ def run_discovery(progress_callback=None):
     return total
 
 
-def _run_department_scrapers():
+def _run_department_scrapers() -> int:
+    """Run all department scrapers and insert results into the database.
+
+    Returns:
+        Number of investigators inserted.
+    """
     from scraper.utsc import scrape_utsc
     from scraper.utm import scrape_utm
     from scraper.stgeorge import scrape_stgeorge
@@ -76,25 +106,31 @@ def _run_department_scrapers():
     ]:
         try:
             raw = scraper_func()
-        except Exception:
+        except Exception as e:
+            logger.error(f"Scraper for {inst_name} failed: {e}")
             continue
 
         inst_type = "hospital" if inst_name == "Hospitals" else f"uoft_{inst_name.lower().replace(' ', '_')}"
         inst_id = get_or_create_institution(inst_name, inst_type)
 
         for inv_data in raw:
-            inv_data["institution_id"] = inst_id
-            pubs = inv_data.pop("publications", [])
-            score, _ = score_investigator(
-                inv_data["name"], inv_data.get("title"),
-                inv_data.get("department"), inv_data.get("keywords", ""),
-                inv_data.get("research_summary", ""), pubs
-            )
-            inv_data["score"] = score
-            inv_id = insert_investigator(inv_data)
-            if pubs:
-                insert_publications(inv_id, pubs)
-            init_pipeline_status(inv_id)
-            total += 1
+            try:
+                inv_data["institution_id"] = inst_id
+                pubs = inv_data.pop("publications", [])
+                score, _, _, _ = score_investigator(
+                    inv_data["name"], inv_data.get("title"),
+                    inv_data.get("department"), inv_data.get("keywords", ""),
+                    inv_data.get("research_summary", ""), pubs
+                )
+                inv_data["score"] = score
+                inv_id = insert_investigator(inv_data)
+                if pubs:
+                    insert_publications(inv_id, pubs)
+                init_pipeline_status(inv_id)
+                total += 1
+            except Exception as e:
+                logger.debug(f"Failed to insert investigator {inv_data.get('name', '?')}: {e}")
+                continue
 
+    logger.info(f"Department scrapers completed: {total} investigators inserted")
     return total

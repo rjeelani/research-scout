@@ -2,6 +2,7 @@ import re
 import time
 import logging
 import socket
+from typing import Optional, Dict, List
 import requests
 from database import get_connection, update_investigator
 from decision_log import log_skipped, log_sent
@@ -136,6 +137,14 @@ def _verify_email_domain(email):
 
 
 class EmailDiscovery:
+    """Discovers PI email addresses using multiple strategies.
+
+    Strategies (in order of reliability):
+    1. Profile page scraping (mailto links + text extraction)
+    2. PubMed affiliation parsing
+    3. Institutional pattern matching (last resort, unverified)
+    """
+
     def __init__(self):
         self.strategies = [
             "profile_page_scrape",
@@ -143,7 +152,15 @@ class EmailDiscovery:
             "institutional_pattern",  # LAST RESORT — unverified, blocks auto-send
         ]
 
-    def discover_email(self, investigator):
+    def discover_email(self, investigator: Dict) -> Optional[str]:
+        """Discover an email address for a given investigator.
+
+        Args:
+            investigator: Dict with 'name', 'id', 'profile_url', 'institution_name'.
+
+        Returns:
+            Verified institutional email address, or None if not found.
+        """
         for strategy in self.strategies:
             try:
                 result = self._try_strategy(strategy, investigator)
@@ -302,7 +319,15 @@ class EmailDiscovery:
         logger.info(f"Discovered email for PI {investigator_id}: {email} (strategy: {strategy})")
         update_investigator(investigator_id, email=email, email_verified=strategy, email_source=source)
 
-    def run_batch(self, limit=100):
+    def run_batch(self, limit: int = 100) -> Dict:
+        """Run email discovery on a batch of investigators without emails.
+
+        Args:
+            limit: Maximum number of investigators to process.
+
+        Returns:
+            Dict with 'checked', 'found', and 'strategies' counts.
+        """
         conn = get_connection()
         cursor = conn.cursor()
         cursor.execute("""
@@ -321,15 +346,18 @@ class EmailDiscovery:
         if not investigators:
             return {"checked": 0, "found": 0, "strategies": {}}
 
-        stats = {"checked": 0, "found": 0, "strategies": {}}
+        stats: Dict = {"checked": 0, "found": 0, "strategies": {}}
 
         for inv in investigators:
-            inv_dict = dict(inv)
-            email = self.discover_email(inv_dict)
-            if email:
-                stats["found"] += 1
-                strategy = inv_dict.get("email_verified", "unknown")
-                stats["strategies"][strategy] = stats["strategies"].get(strategy, 0) + 1
+            try:
+                inv_dict = dict(inv)
+                email = self.discover_email(inv_dict)
+                if email:
+                    stats["found"] += 1
+                    strategy = inv_dict.get("email_verified", "unknown")
+                    stats["strategies"][strategy] = stats["strategies"].get(strategy, 0) + 1
+            except Exception as e:
+                logger.debug(f"Email discovery failed for {inv['name']}: {e}")
             stats["checked"] += 1
             time.sleep(2)
 

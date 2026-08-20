@@ -1,5 +1,9 @@
 import re
+import logging
+from typing import List, Dict
 from scraper.playwright_base import PlaywrightScraper, is_research_stream
+
+logger = logging.getLogger(__name__)
 
 STG_DEPARTMENTS = [
     {
@@ -360,7 +364,12 @@ def _scrape_dls_table(pw, dept):
     return results
 
 
-def scrape_stgeorge():
+def scrape_stgeorge() -> List[Dict]:
+    """Scrape UofT St. George faculty across multiple departments.
+
+    Returns:
+        Combined list of investigator dicts from all departments.
+    """
     all_results = []
 
     with PlaywrightScraper(delay=0.2) as pw:
@@ -380,9 +389,9 @@ def scrape_stgeorge():
                     results = _scrape_table_generic(pw, dept)
                 else:
                     results = []
-                print(f"  St. George {dept['name']}: {len(results)} PIs")
+                logger.info(f"St. George {dept['name']}: {len(results)} PIs")
             except Exception as e:
-                print(f"  St. George {dept['name']}: ERROR - {e}")
+                logger.error(f"St. George {dept['name']}: ERROR - {e}")
                 results = []
             all_results.extend(results)
 

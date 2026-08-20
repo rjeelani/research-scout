@@ -2,6 +2,7 @@ import json
 import os
 import logging
 from datetime import datetime
+from typing import Dict, List, Optional
 from database import (
     get_connection, get_investigators, get_student_profile,
     get_publications, update_pipeline_status, insert_email_draft,
@@ -9,7 +10,7 @@ from database import (
     mark_draft_failed, has_idempotency_key, set_pipeline_sending,
     count_email_drafts,
 )
-from matching import match_student_to_professors
+from matching import match_student_to_professors, MatchResult
 from email_generator import generate_email
 from rate_limiter import check_rate_limit, check_followup_limit
 from decision_log import log_skipped, log_sent, log_draft, log_followup
@@ -17,12 +18,14 @@ from decision_log import log_skipped, log_sent, log_draft, log_followup
 logger = logging.getLogger(__name__)
 
 
-def _is_kill_switch_active():
+def _is_kill_switch_active() -> bool:
+    """Check if the kill switch file exists."""
     from config import KILL_SWITCH_PATH
     return os.path.isfile(KILL_SWITCH_PATH)
 
 
-def _is_in_human_approval_queue():
+def _is_in_human_approval_queue() -> bool:
+    """Check if we're still in the human-approval queue (safe mode)."""
     from config import SAFE_MODE, HUMAN_APPROVAL_REQUIRED_FIRST_N, TEST_MODE
     if TEST_MODE:
         return False
@@ -32,7 +35,8 @@ def _is_in_human_approval_queue():
     return sent_count < HUMAN_APPROVAL_REQUIRED_FIRST_N
 
 
-def _check_session_before_send():
+def _check_session_before_send() -> bool:
+    """Check if the email session is valid for sending."""
     try:
         from auth_manager import AuthManager
         auth = AuthManager()
@@ -49,8 +53,30 @@ def _check_session_before_send():
         return True
 
 
-def auto_generate_and_send(student_profile_id=None, max_emails=20, auto_approve_threshold=None,
-                           use_ollama=True, dry_run=False):
+def auto_generate_and_send(
+    student_profile_id: Optional[int] = None,
+    max_emails: int = 20,
+    auto_approve_threshold: Optional[int] = None,
+    use_ollama: bool = True,
+    dry_run: bool = False,
+) -> Dict:
+    """Generate and optionally send cold emails to matched PIs.
+
+    This is the main orchestration function that:
+    1. Matches student to PIs
+    2. Generates personalized emails
+    3. Optionally auto-sends based on score thresholds
+
+    Args:
+        student_profile_id: Database ID of student profile. Uses most recent if None.
+        max_emails: Maximum number of emails to generate/send.
+        auto_approve_threshold: Minimum score to auto-send (default from config).
+        use_ollama: Whether to use Ollama LLM for email generation.
+        dry_run: If True, only generate drafts without sending.
+
+    Returns:
+        Dict with counts of generated, sent, skipped, failed, and draft emails.
+    """
     if auto_approve_threshold is None:
         from config import AUTO_APPROVE_THRESHOLD
         auto_approve_threshold = AUTO_APPROVE_THRESHOLD
@@ -86,7 +112,7 @@ def auto_generate_and_send(student_profile_id=None, max_emails=20, auto_approve_
     if not matches:
         return {"error": "No matches found"}
 
-    results = {
+    results: Dict = {
         "generated": 0,
         "sent": 0,
         "skipped": 0,
@@ -212,7 +238,12 @@ def auto_generate_and_send(student_profile_id=None, max_emails=20, auto_approve_
     return results
 
 
-def process_followups():
+def process_followups() -> Dict:
+    """Process and send due follow-up emails.
+
+    Returns:
+        Dict with sent, skipped, failed, and total_due counts.
+    """
     from followup_scheduler import get_due_followups
     from followup_sender import send_single_followup
     from rate_limiter import check_rate_limit
@@ -222,7 +253,7 @@ def process_followups():
         return {"sent": 0, "skipped": 0, "failed": 0, "total_due": 0}
 
     due = get_due_followups(claim=True)
-    results = {"sent": 0, "skipped": 0, "failed": 0, "total_due": len(due)}
+    results: Dict = {"sent": 0, "skipped": 0, "failed": 0, "total_due": len(due)}
 
     for inv in due:
         rate_ok, rate_msg = check_rate_limit()
@@ -248,7 +279,12 @@ def process_followups():
     return results
 
 
-def check_replies():
+def check_replies() -> List:
+    """Check for and process email replies.
+
+    Returns:
+        List of processed replies.
+    """
     try:
         from reply_detector import check_and_process_replies
         return check_and_process_replies()
@@ -257,12 +293,20 @@ def check_replies():
         return []
 
 
-def enrich_pis(batch_size=None):
+def enrich_pis(batch_size: Optional[int] = None) -> Dict[str, int]:
+    """Enrich PI profiles with publications, lab info, and email discovery.
+
+    Args:
+        batch_size: Number of PIs to process per enrichment step.
+
+    Returns:
+        Dict with counts for each enrichment type.
+    """
     if batch_size is None:
         from config import ENRICHMENT_BATCH_SIZE
         batch_size = ENRICHMENT_BATCH_SIZE
 
-    results = {"pubmed": 0, "profiles": 0, "availability": 0, "email_discovery": 0}
+    results: Dict[str, int] = {"pubmed": 0, "profiles": 0, "availability": 0, "email_discovery": 0}
 
     try:
         from scraper.pubmed import enrich_with_pubmed
@@ -293,38 +337,44 @@ def enrich_pis(batch_size=None):
     return results
 
 
-def get_orchestrator_status():
+def get_orchestrator_status() -> Dict:
+    """Get the current status of the orchestration pipeline.
+
+    Returns:
+        Dict with pipeline statistics and safety status.
+    """
     conn = get_connection()
     cursor = conn.cursor()
 
-    cursor.execute("SELECT COUNT(*) as total FROM investigators")
-    total = cursor.fetchone()["total"]
+    try:
+        cursor.execute("SELECT COUNT(*) as total FROM investigators")
+        total = cursor.fetchone()["total"]
 
-    cursor.execute("SELECT COUNT(*) as contacted FROM pipeline_status WHERE status = 'contacted'")
-    contacted = cursor.fetchone()["contacted"]
+        cursor.execute("SELECT COUNT(*) as contacted FROM pipeline_status WHERE status = 'contacted'")
+        contacted = cursor.fetchone()["contacted"]
 
-    cursor.execute("SELECT COUNT(*) as replied FROM pipeline_status WHERE status = 'replied'")
-    replied = cursor.fetchone()["replied"]
+        cursor.execute("SELECT COUNT(*) as replied FROM pipeline_status WHERE status = 'replied'")
+        replied = cursor.fetchone()["replied"]
 
-    cursor.execute("SELECT COUNT(*) as drafts FROM email_drafts WHERE status = 'draft'")
-    drafts = cursor.fetchone()["drafts"]
+        cursor.execute("SELECT COUNT(*) as drafts FROM email_drafts WHERE status = 'draft'")
+        drafts = cursor.fetchone()["drafts"]
 
-    cursor.execute("SELECT COUNT(*) as sending FROM email_drafts WHERE status = 'sending'")
-    sending = cursor.fetchone()["sending"]
+        cursor.execute("SELECT COUNT(*) as sending FROM email_drafts WHERE status = 'sending'")
+        sending = cursor.fetchone()["sending"]
 
-    cursor.execute("SELECT COUNT(*) as sent FROM email_drafts WHERE status = 'sent'")
-    sent = cursor.fetchone()["sent"]
+        cursor.execute("SELECT COUNT(*) as sent FROM email_drafts WHERE status = 'sent'")
+        sent = cursor.fetchone()["sent"]
 
-    cursor.execute("SELECT COUNT(*) as failed FROM email_drafts WHERE status = 'failed'")
-    failed = cursor.fetchone()["failed"]
+        cursor.execute("SELECT COUNT(*) as failed FROM email_drafts WHERE status = 'failed'")
+        failed = cursor.fetchone()["failed"]
 
-    cursor.execute("SELECT COUNT(*) as total_pubs FROM publications")
-    total_pubs = cursor.fetchone()["total_pubs"]
+        cursor.execute("SELECT COUNT(*) as total_pubs FROM publications")
+        total_pubs = cursor.fetchone()["total_pubs"]
 
-    cursor.execute("SELECT COUNT(*) as total_emails FROM investigators WHERE email IS NOT NULL AND email != ''")
-    total_emails = cursor.fetchone()["total_emails"]
-
-    conn.close()
+        cursor.execute("SELECT COUNT(*) as total_emails FROM investigators WHERE email IS NOT NULL AND email != ''")
+        total_emails = cursor.fetchone()["total_emails"]
+    finally:
+        conn.close()
 
     from config import SAFE_MODE
     kill_active = _is_kill_switch_active()
@@ -345,7 +395,19 @@ def get_orchestrator_status():
     }
 
 
-def _auto_send_draft(draft_id, match, recipient_email, subject, body):
+def _auto_send_draft(draft_id: int, match: MatchResult, recipient_email: str, subject: str, body: str) -> bool:
+    """Auto-send a draft email.
+
+    Args:
+        draft_id: Database ID of the email draft.
+        match: MatchResult for the recipient PI.
+        recipient_email: Email address to send to.
+        subject: Email subject line.
+        body: Email body text.
+
+    Returns:
+        True if sent successfully, False otherwise.
+    """
     claimed = claim_draft_for_sending(draft_id, sent_by="pipeline")
     if not claimed:
         logger.warning(f"Draft {draft_id} already claimed — skipping")
@@ -396,7 +458,16 @@ def _auto_send_draft(draft_id, match, recipient_email, subject, body):
         return False
 
 
-def _classify_field(department, matched_keywords):
+def _classify_field(department: Optional[str], matched_keywords: List[str]) -> str:
+    """Classify the research field type based on department and keywords.
+
+    Args:
+        department: Department name.
+        matched_keywords: List of matched research keywords.
+
+    Returns:
+        One of: "computational", "wet_lab", "clinical", "statistics", "general".
+    """
     dept_lower = (department or "").lower()
     keywords_lower = " ".join(matched_keywords).lower()
 
@@ -414,10 +485,16 @@ def _classify_field(department, matched_keywords):
     return "general"
 
 
-def _get_default_student_profile_id():
+def _get_default_student_profile_id() -> Optional[int]:
+    """Get the most recent student profile ID."""
     conn = get_connection()
     cursor = conn.cursor()
-    cursor.execute("SELECT id FROM student_profiles ORDER BY id DESC LIMIT 1")
-    row = cursor.fetchone()
-    conn.close()
-    return row["id"] if row else None
+    try:
+        cursor.execute("SELECT id FROM student_profiles ORDER BY id DESC LIMIT 1")
+        row = cursor.fetchone()
+        return row["id"] if row else None
+    except Exception as e:
+        logger.error(f"Failed to get default student profile: {e}")
+        return None
+    finally:
+        conn.close()

@@ -1,8 +1,20 @@
 # Environment & secrets
 .env
+.env.local
+.env.production
 config.json
+
+# Python
 *.pyc
+*.pyo
 __pycache__/
+*.egg-info/
+dist/
+build/
+.eggs/
+*.egg
+.mypy_cache/
+.ruff_cache/
 .pytest_cache/
 
 # Data (contains PII, credentials, and login sessions)
@@ -13,6 +25,7 @@ data/gmail_token.json
 data/owa_token.json
 data/tokens/
 data/*.db
+data/*.sqlite3
 data/*.log
 data/.chromedriver_path
 data/debug/
@@ -31,3 +44,18 @@ scripts/dry_run_check.py
 # IDE
 .vscode/
 .idea/
+*.swp
+*.swo
+*~
+
+# OS
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Streamlit
+.streamlit/secrets.toml
+
+# Logs
+*.log
+logs/

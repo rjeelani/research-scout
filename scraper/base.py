@@ -1,7 +1,11 @@
 import re
 import time
+import logging
 import requests
 from urllib.parse import urljoin
+from typing import Optional, List
+
+logger = logging.getLogger(__name__)
 
 HEADERS = {
     "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
@@ -9,10 +13,14 @@ HEADERS = {
 }
 
 REQUEST_DELAY = 0.3
+DEFAULT_TIMEOUT = 12
+MAX_RETRIES = 2
 
 TEACHING_KEYWORDS = ["teaching stream", "emeritus", "part-time", "clta", "sessional", "lecturer"]
 
-def is_research_stream(title):
+
+def is_research_stream(title: str) -> bool:
+    """Check if a faculty title indicates a research-stream position."""
     if not title:
         return False
     t = title.lower()
@@ -22,14 +30,51 @@ def is_research_stream(title):
         return True
     return True
 
-def safe_request(url, timeout=12):
+
+def safe_request(url: str, timeout: int = DEFAULT_TIMEOUT, retries: int = MAX_RETRIES) -> Optional[str]:
+    """Make an HTTP GET request with retry logic and error handling.
+
+    Args:
+        url: The URL to fetch.
+        timeout: Request timeout in seconds.
+        retries: Number of retry attempts on failure.
+
+    Returns:
+        Response text on success, None on failure.
+    """
     time.sleep(REQUEST_DELAY)
-    try:
-        resp = requests.get(url, headers=HEADERS, timeout=timeout)
-        resp.raise_for_status()
-        return resp.text
-    except Exception:
-        return None
+    last_error = None
+    for attempt in range(retries + 1):
+        try:
+            resp = requests.get(url, headers=HEADERS, timeout=timeout)
+            resp.raise_for_status()
+            return resp.text
+        except requests.Timeout as e:
+            last_error = e
+            logger.warning(f"Timeout fetching {url} (attempt {attempt + 1}/{retries + 1})")
+        except requests.HTTPError as e:
+            last_error = e
+            status = e.response.status_code if e.response is not None else None
+            if status == 429:
+                wait = min(30, 2 ** (attempt + 1))
+                logger.warning(f"Rate limited on {url}, waiting {wait}s")
+                time.sleep(wait)
+            elif status and status >= 500:
+                logger.warning(f"Server error {status} on {url} (attempt {attempt + 1})")
+                time.sleep(2)
+            else:
+                logger.debug(f"HTTP {status} for {url}")
+                return None
+        except requests.RequestException as e:
+            last_error = e
+            logger.debug(f"Request failed for {url}: {e}")
+            return None
+        except Exception as e:
+            last_error = e
+            logger.debug(f"Unexpected error for {url}: {e}")
+            return None
+    logger.warning(f"All {retries + 1} attempts failed for {url}: {last_error}")
+    return None
 
 def extract_emails(text):
     pattern = r'[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}'

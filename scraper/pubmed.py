@@ -19,7 +19,18 @@ FUNDING_PATTERNS = [
 ]
 
 
-def enrich_with_pubmed(batch_size=50):
+def enrich_with_pubmed(batch_size: int = 50) -> int:
+    """Enrich investigators with PubMed publications.
+
+    Queries PubMed for each investigator's publications, filters by author
+    name, and inserts matching publications into the database.
+
+    Args:
+        batch_size: Maximum number of investigators to process.
+
+    Returns:
+        Number of investigators successfully enriched.
+    """
     conn = get_connection()
     cursor = conn.cursor()
     cursor.execute("""
@@ -37,7 +48,6 @@ def enrich_with_pubmed(batch_size=50):
     for inv in investigators:
         name = inv["name"]
         inv_id = inv["id"]
-        department = inv["department"] or ""
 
         if not name or len(name.split()) < 2:
             continue
@@ -85,6 +95,15 @@ def enrich_with_pubmed(batch_size=50):
                     if funding:
                         from database import update_investigator
                         update_investigator(inv_id, grant_funding=funding)
+        except requests.Timeout:
+            logger.warning(f"PubMed timeout for {name}")
+        except requests.HTTPError as e:
+            status = e.response.status_code if e.response is not None else None
+            if status == 429:
+                logger.warning(f"PubMed rate limited, waiting 5s")
+                time.sleep(5)
+            else:
+                logger.warning(f"PubMed HTTP error for {name}: {e}")
         except Exception as e:
             logger.warning(f"PubMed enrichment failed for {name}: {e}")
 

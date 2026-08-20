@@ -1,5 +1,6 @@
 import json
 import logging
+import re
 from datetime import date
 from dataclasses import dataclass, field
 from typing import List, Dict, Optional
@@ -10,6 +11,8 @@ logger = logging.getLogger(__name__)
 
 @dataclass
 class MatchResult:
+    """Result of matching a student profile against a PI."""
+
     investigator_id: int
     name: str
     title: str
@@ -29,9 +32,22 @@ class MatchResult:
     lab_size_score: float = 0.0
 
 
-def match_student_to_professors(student_profile_id, top_n=30):
+def match_student_to_professors(student_profile_id: int, top_n: int = 30) -> List[MatchResult]:
+    """Match a student profile against all investigators in the database.
+
+    Scores each PI on research fit, skill match, availability, publication
+    activity, response likelihood, and lab size. Returns the top-N matches.
+
+    Args:
+        student_profile_id: Database ID of the student profile.
+        top_n: Maximum number of matches to return.
+
+    Returns:
+        List of MatchResult objects sorted by score descending.
+    """
     student = get_student_profile(student_profile_id)
     if not student:
+        logger.warning(f"Student profile {student_profile_id} not found")
         return []
 
     student_interests = json.loads(student.get("research_interests", "[]") or "[]")
@@ -40,7 +56,7 @@ def match_student_to_professors(student_profile_id, top_n=30):
     all_student_skills = set(s.lower() for s in (student_skills + student_tools))
 
     investigators = get_investigators()
-    matches = []
+    matches: List[MatchResult] = []
 
     for inv in investigators:
         if inv.get("status") in ("rejected", "contacted", "replied", "sending"):
@@ -55,12 +71,29 @@ def match_student_to_professors(student_profile_id, top_n=30):
     return matches[:top_n]
 
 
-def _score_single_match(inv, publications, student_interests, student_skills):
-    breakdown = {}
+def _score_single_match(
+    inv: Dict,
+    publications: List[Dict],
+    student_interests: List[Dict],
+    student_skills: set,
+) -> Optional[MatchResult]:
+    """Score a single investigator against the student profile.
 
-    research_score = 0
-    matched_keywords = []
-    inv_topics = []
+    Args:
+        inv: Investigator database record.
+        publications: List of investigator's publications.
+        student_interests: List of student research interests.
+        student_skills: Set of student skills (lowercase).
+
+    Returns:
+        MatchResult if score >= 10, None otherwise.
+    """
+    breakdown: Dict[str, float] = {}
+
+    # Research fit scoring
+    research_score = 0.0
+    matched_keywords: List[str] = []
+    inv_topics: List[str] = []
     if inv.get("research_topics"):
         try:
             inv_topics = json.loads(inv["research_topics"]) if isinstance(inv["research_topics"], str) else inv["research_topics"]
@@ -97,8 +130,9 @@ def _score_single_match(inv, publications, student_interests, student_skills):
 
     breakdown["research_fit"] = min(35, research_score)
 
-    skill_score = 0
-    skills_already_matched = set()
+    # Skill match scoring
+    skill_score = 0.0
+    skills_already_matched: set = set()
     inv_text_all = inv_text + " " + " ".join(
         p.get("title", "") for p in publications if p.get("title")
     ).lower()
@@ -115,7 +149,6 @@ def _score_single_match(inv, publications, student_interests, student_skills):
         "microscopy": ["microscopy", "confocal", "imaging"],
     }
 
-    import re as _re
     for skill in student_skills:
         if skill.lower() in skills_already_matched:
             continue
@@ -123,19 +156,19 @@ def _score_single_match(inv, publications, student_interests, student_skills):
         matched_this_skill = False
         for category, keywords in skill_keywords.items():
             if skill_lower == category or skill_lower in keywords:
-                if any(_re.search(r'\b' + _re.escape(kw) + r'\b', inv_text_all) for kw in keywords):
+                if any(re.search(r'\b' + re.escape(kw) + r'\b', inv_text_all) for kw in keywords):
                     skill_score += 5
                     matched_this_skill = True
                     skills_already_matched.add(skill_lower)
                     break
         if not matched_this_skill:
-            if _re.search(r'\b' + _re.escape(skill_lower) + r'\b', inv_text_all):
+            if re.search(r'\b' + re.escape(skill_lower) + r'\b', inv_text_all):
                 skill_score += 2
                 skills_already_matched.add(skill_lower)
 
     breakdown["skill_match"] = min(20, skill_score)
 
-    from datetime import date
+    # Publication scoring
     recent_cutoff = date.today().year - 3
     recent_pubs = [p for p in publications if (p.get("year") or 0) >= recent_cutoff]
     total_pubs = len(publications)
@@ -146,7 +179,8 @@ def _score_single_match(inv, publications, student_interests, student_skills):
         pub_score += 1
     breakdown["publications"] = min(20, pub_score)
 
-    avail_score = 5
+    # Availability scoring
+    avail_score = 5.0
     lab_status = inv.get("lab_status", "unknown")
     if lab_status == "accepting":
         avail_score = 20
@@ -166,7 +200,8 @@ def _score_single_match(inv, publications, student_interests, student_skills):
 
     breakdown["availability"] = min(25, avail_score)
 
-    response_score = 5
+    # Response likelihood scoring
+    response_score = 5.0
     if inv.get("h_index") and 10 <= inv["h_index"] <= 40:
         response_score += 3
     elif inv.get("h_index") and inv["h_index"] > 40:
@@ -181,9 +216,11 @@ def _score_single_match(inv, publications, student_interests, student_skills):
 
     breakdown["response_likelihood"] = min(10, response_score)
 
+    # Lab size scoring
     lab_size_score = _score_lab_size(inv.get("lab_members"))
     breakdown["lab_size"] = lab_size_score
 
+    # Normalize to 0-100
     total_raw = sum(breakdown.values())
     max_raw = 35 + 20 + 25 + 10 + 20 + 10
     total = (total_raw / max_raw) * 100 if max_raw > 0 else total_raw
@@ -213,8 +250,15 @@ def _score_single_match(inv, publications, student_interests, student_skills):
     )
 
 
-def _score_lab_size(lab_members):
-    """Score based on lab size — smaller labs reply more to undergrads."""
+def _score_lab_size(lab_members: Optional[str]) -> float:
+    """Score based on lab size — smaller labs reply more to undergrads.
+
+    Args:
+        lab_members: JSON string of lab members list.
+
+    Returns:
+        Score from 0-10.
+    """
     if not lab_members:
         return 5
     try:
@@ -234,8 +278,24 @@ def _score_lab_size(lab_members):
     return 2
 
 
-def _generate_explanation(inv, matched_keywords, breakdown, publications):
-    parts = []
+def _generate_explanation(
+    inv: Dict,
+    matched_keywords: List[str],
+    breakdown: Dict[str, float],
+    publications: List[Dict],
+) -> str:
+    """Generate a human-readable explanation of the match score.
+
+    Args:
+        inv: Investigator database record.
+        matched_keywords: List of keywords that matched.
+        breakdown: Score breakdown dict.
+        publications: List of investigator's publications.
+
+    Returns:
+        Semicolon-separated explanation string.
+    """
+    parts: List[str] = []
 
     if matched_keywords:
         parts.append(f"Research alignment: {', '.join(matched_keywords[:3])}")
