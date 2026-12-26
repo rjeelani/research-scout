@@ -114,3 +114,24 @@ class TestDeliver:
         msg = email.message_from_bytes(base64.urlsafe_b64decode(raw))
         assert msg["To"] == "a@utoronto.ca" and msg["Bcc"] is None
         assert msg.get_payload()[1].get_filename() == "Resume.pdf"
+
+
+def test_every_message_is_listed_in_a_busy_inbox(monkeypatch):
+    import gmail_sender
+    asked = []
+
+    class Pages:
+        def users(self): return self
+        def messages(self): return self
+
+        def list(self, q, pageToken=None, **_):
+            asked.append(q)
+            self.start = int(pageToken or 0)
+            return self
+
+        def execute(self):
+            page = {"messages": [{"id": str(i), "threadId": "t"} for i in range(self.start, min(self.start + 500, 1200))]}
+            return {**page, "nextPageToken": str(self.start + 500)} if self.start + 500 < 1200 else page
+    monkeypatch.setattr(gmail_sender, "_get_service", Pages)
+    assert len(gmail_sender.list_recent_message_ids(days=4)) == 1200
+    assert "newer_than:4d" in asked[0] and "in:inbox" not in asked[0]

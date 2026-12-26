@@ -44,7 +44,7 @@ def _message(monkeypatch, **fields):
                "subject": "Re: Subject", "auto_submitted": False, "text": "Happy to meet. Please send your transcript.",
                **fields}
     monkeypatch.setattr(gmail_sender, "is_available", lambda: True)
-    monkeypatch.setattr(gmail_sender, "list_recent_message_ids", lambda: [(message["message_id"], message["thread_id"])])
+    monkeypatch.setattr(gmail_sender, "list_recent_message_ids", lambda **_: [(message["message_id"], message["thread_id"])])
     monkeypatch.setattr(gmail_sender, "get_message_headers", lambda _: message)
     monkeypatch.setattr(gmail_sender, "get_message_text", lambda _: message["text"])
 

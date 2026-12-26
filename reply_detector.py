@@ -6,8 +6,9 @@ alone: it is not read, classified or sent to the LLM.
 """
 import logging
 import re
-from datetime import datetime
+from datetime import date, datetime
 
+import config
 import ollama_client
 from database import get_connection, log_email_event, update_pipeline_status
 from decision_log import log_reply_classified
@@ -104,6 +105,23 @@ def _find_investigator(message):
         conn.close()
 
 
+def _find_failed_recipient(notice):
+    """The one person we emailed whose address a delivery notice names."""
+    from scraper.base import EMAIL_RE
+    addresses = {a.lower().strip(".") for a in EMAIL_RE.findall(notice)}
+    addresses -= {config.SENDER_EMAIL.strip().lower(), config.CONTACT_EMAIL.strip().lower()}  # notices often quote you
+    conn = get_connection()
+    try:
+        rows = conn.execute("""
+            SELECT DISTINCT i.id, i.name, i.email, LOWER(TRIM(d.recipient_email)) AS sent_to
+            FROM email_drafts d JOIN investigators i ON i.id = d.recipient_id WHERE d.status = 'sent'
+        """).fetchall()
+    finally:
+        conn.close()
+    named = [dict(r) for r in rows if r["sent_to"] in addresses]
+    return named[0] if len(named) == 1 else None
+
+
 def _already_processed(message_ids):
     conn = get_connection()
     try:
@@ -138,16 +156,20 @@ def check_inbox():
     if not gmail_sender.is_available():
         return [], False
     conn = get_connection()
-    contacted = conn.execute("SELECT 1 FROM pipeline_status WHERE date_contacted IS NOT NULL LIMIT 1").fetchone()
+    first = conn.execute("""
+        SELECT MIN(day) FROM (SELECT MIN(date_contacted) AS day FROM pipeline_status
+                              UNION SELECT MIN(sent_date) FROM email_drafts WHERE status IN ('sent', 'bounced'))
+    """).fetchone()[0]
     conn.close()
-    if not contacted:
+    if not first:
         return [], True
 
-    refs = gmail_sender.list_recent_message_ids()
+    # Nothing before the first email can be a reply. After three months an answer is unlikely.
+    days = min(90, (date.today() - date.fromisoformat(first[:10])).days + 2)
+    refs = gmail_sender.list_recent_message_ids(days=days)
     done = _already_processed([m for m, _ in refs])
     processed = []
-    # A full page whose oldest message is new may be hiding even older unread replies.
-    complete = len(refs) < 200 or refs[-1][0] in done
+    complete = len(refs) < gmail_sender.MAX_LISTED
     for message_id, _ in reversed(refs):  # oldest first
         if message_id in done:
             continue
@@ -168,15 +190,19 @@ def _process_message(gmail, message_id, config):
     sender = message["sender_email"]
     if not sender or sender in {config.SENDER_EMAIL.lower(), config.CONTACT_EMAIL.lower()}:
         return None
-    inv = _find_investigator(message)
-    if not inv:
-        return None
     if sender.startswith(_BOUNCE_SENDERS):
-        if _only_delayed(message["subject"], gmail.get_message_text(message_id)):
-            return None  # still being delivered: writing again now could reach them twice
-        process_bounce(inv["id"], message["subject"], message.get("thread_id"))
+        notice = gmail.get_message_text(message_id)
+        inv, thread_id = _find_investigator(message), message.get("thread_id")
+        if not inv:  # many notices arrive as a conversation of their own, but they name the address that failed
+            inv, thread_id = _find_failed_recipient(message.get("failed_recipients") or notice or ""), ""
+        if not inv or _only_delayed(message["subject"], notice):
+            return None  # not ours, or still being delivered: writing again now could reach them twice
+        process_bounce(inv["id"], message["subject"], thread_id)
         classification = "bounced"
     else:
+        inv = _find_investigator(message)
+        if not inv:
+            return None
         body = strip_quoted_text(gmail.get_message_text(message_id))
         rule_based = classify_reply(body)
         if message["auto_submitted"] or rule_based == "auto_reply":

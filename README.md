@@ -83,7 +83,7 @@ The Home page walks you through the rest, and nothing can be sent until you turn
 
 While the Google project is in "Testing", [Google ends the sign-in after 7 days](https://support.google.com/cloud/answer/15549945). The app tells you when that happens and holds your emails until you sign in again. Publishing the project under "Audience" avoids it.
 
-The app asks for permission to send mail and to read mail. It reads headers to spot replies, and opens only messages from people you contacted.
+The app asks for permission to send mail and to read mail. It reads the headers of messages you received since your first email, and opens only replies from people you contacted and delivery-failure notices.
 
 ### Or use Outlook
 
@@ -158,6 +158,7 @@ The Settings page writes the common ones to `config.json`. That file wins over `
 | `send_window_enabled`, `_hours`, `_days` | When automatic sending is allowed |
 | `scoring_weights` | How matches are ranked |
 | `student_about` | One sentence in your own words, added to every email as written |
+| `attach_transcript` | Attach your transcript as well as your resume. Off by default, because it shows your grades |
 | `use_ollama` | Use a local model for drafts when it is running |
 
 How often to follow up, and whether the daemon may send follow-ups by itself, is set on the Follow-Ups page.

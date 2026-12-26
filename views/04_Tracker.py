@@ -8,15 +8,17 @@ from database import init_db
 from database import get_investigators, get_pipeline_summary
 from components import FOLLOWUP_STATUS_LABELS, fit_label
 from followup_scheduler import get_followup_status
+from orchestrator import get_orchestrator_status
 
 init_db()
 st.title("Tracker")
-summary = get_pipeline_summary()
-for column, (label, key) in zip(st.columns(4), (("New", "pending"), ("Approved", "approved"),
-                                                ("Emailed", "contacted"), ("Replied", "replied"))):
-    column.metric(label, summary.get(key, 0))
+summary, totals = get_pipeline_summary(), get_orchestrator_status()
+for column, (label, count) in zip(st.columns(4), (
+        ("New", summary.get("pending", 0)), ("Approved", summary.get("approved", 0)),
+        ("Emailed", totals["contacted"]), ("Replied", totals["replied"]))):
+    column.metric(label, count)
 
-STATUSES = {"All": "All", "pending": "New", "approved": "Approved", "contacted": "Emailed", "replied": "Replied", "rejected": "Skipped"}
+STATUSES = {"All": "All", "pending": "New", "approved": "Approved", "contacted": "Emailed", "replied": "Replied", "rejected": "Skipped or said no"}
 LABS = {"All": "All", "accepting": "Say they take students", "unknown": "Unknown", "full": "Say they are full"}
 SOURCES = {"All": "All", "department": "Directory", "usra": "USRA list", "hospital": "Hospital"}
 col1, col2, col3 = st.columns(3)
@@ -46,7 +48,8 @@ else:
             "Department": inv.get("department") or "",
             "Email": inv.get("email") or "",
             "Fit": fit_label(inv.get("score")),
-            "Status": STATUSES.get(inv.get("status") or "pending", inv.get("status")),
+            "Status": ("Said no" if inv.get("replied") else "Skipped") if inv.get("status") == "rejected"
+            else STATUSES.get(inv.get("status") or "pending", inv.get("status")),
             "Openings": LABS.get(inv.get("lab_status") or "unknown", "Unknown"),
             "Follow-up": FOLLOWUP_STATUS_LABELS.get(get_followup_status(inv["id"]), "")
             if inv.get("status") in ("contacted", "replied") else "",

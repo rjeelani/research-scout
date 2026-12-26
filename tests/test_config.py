@@ -60,3 +60,13 @@ def test_running_automation_notices_practice_mode():
     os.utime(config.CONFIG_PATH, ns=(2, 2))
     config.refresh()
     assert config.DRY_RUN is True
+
+
+def test_transcript_is_only_attached_when_turned_on():
+    import config
+    for path in (config.RESUME_PATH, config.TRANSCRIPT_PATH):
+        with open(path, "wb") as f:
+            f.write(b"%PDF")
+    assert config.get_attachments() == [config.RESUME_PATH]
+    config.save_settings(attach_transcript=True)
+    assert config.get_attachments() == [config.RESUME_PATH, config.TRANSCRIPT_PATH]

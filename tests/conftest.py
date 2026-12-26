@@ -25,7 +25,7 @@ def isolated_app(tmp_path, monkeypatch):
         "CONTACT_NAME": "Test Student", "CONTACT_EMAIL": "student@example.com", "SENDER_EMAIL": "student@example.com",
         "TEST_EMAIL": "", "DRY_RUN": True, "TEST_MODE": False, "SAFE_MODE": True, "EMAIL_TRANSPORT": "gmail",
         "RESUME_PATH": str(tmp_path / "Resume.pdf"), "TRANSCRIPT_PATH": str(tmp_path / "Transcript.pdf"),
-        "SEND_WINDOW_ENABLED": False, "CONFIG_PATH": str(tmp_path / "config.json"), "_config": {}, "_loaded_version": None,
+        "SEND_WINDOW_ENABLED": False, "ATTACH_TRANSCRIPT": False, "CONFIG_PATH": str(tmp_path / "config.json"), "_config": {}, "_loaded_version": None,
         "STUDENT_YEAR": "", "STUDENT_MAJOR": "", "STUDENT_PROGRAM": "", "STUDENT_SKILLS": "", "STUDENT_ABOUT": "",
         "CONTACT_FIRST_NAME": "Test", "MAX_EMAILS_PER_DAY": 20, "MAX_EMAILS_PER_HOUR": 5,
         "GMAIL_CREDENTIALS_PATH": str(tmp_path / "gmail_credentials.json"),

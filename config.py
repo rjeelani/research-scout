@@ -90,6 +90,7 @@ STUDENT_ABOUT = _setting("student_about", "STUDENT_ABOUT", "")  # a sentence in 
 
 RESUME_PATH = _path("resume_path", "RESUME_PATH", os.path.join(DATA_DIR, "attachments", "Resume.pdf"))
 TRANSCRIPT_PATH = _path("transcript_path", "TRANSCRIPT_PATH", os.path.join(DATA_DIR, "attachments", "Transcript.pdf"))
+ATTACH_TRANSCRIPT = _flag("attach_transcript", None, False)  # it shows grades, so only when you ask for it
 
 # --- Storage and logging ---
 DB_PATH = os.path.join(DATA_DIR, "research.db")
@@ -158,7 +159,7 @@ EDITABLE = {
     "contact_name": "CONTACT_NAME", "contact_email": "CONTACT_EMAIL", "sender_email": "SENDER_EMAIL",
     "test_email": "TEST_EMAIL", "student_year": "STUDENT_YEAR", "student_major": "STUDENT_MAJOR",
     "student_program": "STUDENT_PROGRAM", "student_about": "STUDENT_ABOUT", "email_transport": "EMAIL_TRANSPORT",
-    "dry_run": "DRY_RUN", "test_mode": "TEST_MODE",
+    "dry_run": "DRY_RUN", "test_mode": "TEST_MODE", "attach_transcript": "ATTACH_TRANSCRIPT",
     "max_emails_per_day": "MAX_EMAILS_PER_DAY", "max_emails_per_hour": "MAX_EMAILS_PER_HOUR",
 }
 
@@ -192,7 +193,7 @@ def refresh():
     _config.clear()
     _config.update(stored)
     for key, name in EDITABLE.items():
-        if key in ("dry_run", "test_mode"):
+        if key in ("dry_run", "test_mode", "attach_transcript"):
             globals()[name] = _flag(key, name, key == "dry_run") or (DEMO and key == "dry_run")
         elif key in stored:
             globals()[name] = stored[key] or globals()[name] if key not in (stored.get("cleared") or []) else ""
@@ -238,8 +239,8 @@ def identity_problem():
 
 
 def get_attachments():
-    """The resume and transcript files that actually exist."""
-    return [p for p in (RESUME_PATH, TRANSCRIPT_PATH) if os.path.isfile(p)]
+    """The files a first email carries: your resume, and your transcript only if you turned that on."""
+    return [p for p in (RESUME_PATH, TRANSCRIPT_PATH if ATTACH_TRANSCRIPT else "") if os.path.isfile(p)]
 
 
 def get_config():

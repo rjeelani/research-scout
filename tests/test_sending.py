@@ -221,13 +221,13 @@ def test_reply_check_reports_when_it_did_not_work(outbox, make_pi, monkeypatch):
     send_draft(_draft(make_pi()))
     assert check_replies() == ([], False)  # not connected
     monkeypatch.setattr(gmail_sender, "is_available", lambda: True)
-    monkeypatch.setattr(gmail_sender, "list_recent_message_ids", lambda: [("m", "t")])
+    monkeypatch.setattr(gmail_sender, "list_recent_message_ids", lambda **_: [("m", "t")])
 
     def broken(_):
         raise ConnectionError
     monkeypatch.setattr(gmail_sender, "get_message_headers", broken)
     assert check_replies() == ([], False)
-    monkeypatch.setattr(gmail_sender, "list_recent_message_ids", lambda: [])
+    monkeypatch.setattr(gmail_sender, "list_recent_message_ids", lambda **_: [])
     assert check_replies() == ([], True)
     monkeypatch.setattr(config, "EMAIL_TRANSPORT", "outlook_browser")
     assert check_replies() == ([], False)

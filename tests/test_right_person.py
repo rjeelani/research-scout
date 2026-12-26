@@ -73,19 +73,21 @@ def test_a_bounced_followup_does_not_reopen_the_person(make_pi, outbox):
     ("Delivery Status Notification (Delay)", "Gmail will retry for 46 more hours.", "sent"),
     ("Delivery Status Notification (Failure)", "Address not found", "bounced"),
 ])
-def test_a_delay_is_not_a_bounce(make_pi, outbox, monkeypatch, subject, text, status):
+@pytest.mark.parametrize("thread,failed,ours", [("t1", "", True), ("its-own", "jane.smith@utoronto.ca", True),
+                                                ("its-own", "someone.else@utoronto.ca", False)])
+def test_delivery_notices(make_pi, outbox, monkeypatch, subject, text, status, thread, failed, ours):
     import gmail_sender
     from reply_detector import check_inbox
     draft = save_draft(make_pi(), "Subject", "Hello")
     send_draft(draft)
-    message = {"message_id": "x1", "thread_id": "t1", "sender_email": "mailer-daemon@googlemail.com", "sender_name": "",
+    message = {"message_id": "x1", "thread_id": thread, "failed_recipients": failed, "sender_email": "mailer-daemon@googlemail.com", "sender_name": "",
                "subject": subject, "auto_submitted": True}
     monkeypatch.setattr(gmail_sender, "is_available", lambda: True)
-    monkeypatch.setattr(gmail_sender, "list_recent_message_ids", lambda: [("x1", "t1")])
+    monkeypatch.setattr(gmail_sender, "list_recent_message_ids", lambda **_: [("x1", "t1")])
     monkeypatch.setattr(gmail_sender, "get_message_headers", lambda _: message)
     monkeypatch.setattr(gmail_sender, "get_message_text", lambda _: text)
     check_inbox()
-    assert get_email_draft(draft)["status"] == status
+    assert get_email_draft(draft)["status"] == (status if ours else "sent")
 
 
 @pytest.mark.parametrize("retryable,expired", [(False, True), (True, False)])
@@ -151,3 +153,12 @@ def test_older_databases_gain_the_new_column():
 def test_workplaces(address, department, email, fits):
     from scraper.base import works_there
     assert works_there(address, department, email) is fits
+
+
+def test_a_notice_that_quotes_your_own_address_still_finds_the_person(make_pi, outbox, monkeypatch):
+    import config
+    from reply_detector import _find_failed_recipient
+    pi = make_pi()
+    send_draft(save_draft(pi, "Hello", "Dear Dr. Smith", 0.9))
+    assert _find_failed_recipient(f"From: {config.SENDER_EMAIL} To: {pi['email']}")["id"] == pi["id"]
+    assert _find_failed_recipient(f"From: {config.SENDER_EMAIL}") is None

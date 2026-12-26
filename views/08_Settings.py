@@ -41,6 +41,8 @@ with st.form("details"):
         "One sentence about you, in your own words", config.STUDENT_ABOUT,
         placeholder="I currently volunteer in a hospital lab, where I help with data entry and literature searches.",
         help="Goes into every email exactly as you write it. This is what makes the email sound like you.")
+    values["attach_transcript"] = st.checkbox("Attach my transcript as well as my resume", config.ATTACH_TRANSCRIPT,
+                                              help="It shows your grades, so most people wait until someone asks for it.")
     if st.form_submit_button("Save details", type="primary"):
         bad = [v for k, v in values.items() if k.endswith("_email") and v.strip() and ("@" not in v or " " in v.strip())]
         if not values["contact_name"].strip():

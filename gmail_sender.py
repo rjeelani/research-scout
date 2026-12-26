@@ -188,15 +188,18 @@ def deliver(to, subject, body, attachments=None, thread_id=None):
     return Delivery("sent", f"Sent (id={message_id})", message_id, result.get("threadId", ""))
 
 
-def list_recent_message_ids(days=30, max_results=200):
-    """IDs of recent inbox messages, newest first."""
+MAX_LISTED = 5000
+
+
+def list_recent_message_ids(days=30, max_results=MAX_LISTED):
+    """IDs of messages received lately, newest first. Archived ones count, spam and trash do not."""
     service = _get_service()
     if not service:
         return []
     ids, token = [], None
     while len(ids) < max_results:
         page = service.users().messages().list(
-            userId="me", q=f"in:inbox newer_than:{days}d", maxResults=100, pageToken=token).execute()
+            userId="me", q=f"-from:me -in:drafts newer_than:{days}d", maxResults=500, pageToken=token).execute()
         ids += [(m["id"], m.get("threadId", "")) for m in page.get("messages", [])]
         token = page.get("nextPageToken")
         if not token:
@@ -206,13 +209,13 @@ def list_recent_message_ids(days=30, max_results=200):
 
 def get_message_headers(message_id):
     msg = _get_service().users().messages().get(
-        userId="me", id=message_id, format="metadata", metadataHeaders=["From", "Subject", "Auto-Submitted"]).execute()
+        userId="me", id=message_id, format="metadata", metadataHeaders=["From", "Subject", "Auto-Submitted", "X-Failed-Recipients"]).execute()
     headers = {h["name"].lower(): h["value"] for h in msg.get("payload", {}).get("headers", [])}
     name, address = parseaddr(headers.get("from", ""))
     return {
         "message_id": message_id, "thread_id": msg.get("threadId", ""),
         "sender_name": name, "sender_email": address.lower(),
-        "subject": headers.get("subject", ""),
+        "subject": headers.get("subject", ""), "failed_recipients": headers.get("x-failed-recipients", ""),
         "auto_submitted": headers.get("auto-submitted", "no").lower() not in ("", "no"),
     }
 

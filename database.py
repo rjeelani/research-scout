@@ -704,7 +704,7 @@ def get_investigators(status=None, institution_id=None, search=None, lab_status=
     conn = get_connection()
     cursor = conn.cursor()
     query = """
-        SELECT i.*, p.status, p.date_contacted, p.notes, p.email_draft,
+        SELECT i.*, p.status, p.date_contacted, p.replied, p.notes, p.email_draft,
                inst.name as institution_name, inst.type as institution_type
         FROM investigators i
         JOIN institutions inst ON i.institution_id = inst.id

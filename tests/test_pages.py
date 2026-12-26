@@ -90,7 +90,7 @@ def test_turning_sending_on_needs_confirmation():
     at = _open("views/08_Settings.py")
     at.radio[1].set_value("live").run()
     assert _button(at, "Change sending mode").disabled
-    at.checkbox[0].check().run()
+    at.checkbox[-1].check().run()
     _button(at, "Change sending mode").click().run()
     assert not at.exception and config.DRY_RUN is False
 
@@ -161,3 +161,16 @@ def test_bounced_email_gets_a_new_draft_from_the_outbox(make_pi, outbox):
     assert not page.exception
     from database import get_email_drafts
     assert [d["recipient_email"] for d in get_email_drafts("draft")] == ["j.smith@sickkids.ca"]
+
+
+def test_a_no_counts_as_a_reply_on_the_tracker(make_pi):
+    from database import get_connection
+    pi = make_pi()
+    conn = get_connection()
+    conn.execute("UPDATE pipeline_status SET status='rejected', replied=1, date_contacted='2026-01-05' WHERE investigator_id=?",
+                 (pi["id"],))
+    conn.commit()
+    conn.close()
+    at = _open("views/04_Tracker.py")
+    assert {m.label: m.value for m in at.metric}["Replied"] == "1"
+    assert list(at.dataframe[0].value["Status"]) == ["Said no"]
