@@ -77,7 +77,8 @@ def match_student_to_professors(student_profile_id: int, top_n: int = 30) -> Lis
 
 def rescore_investigators() -> int:
     """Make the stored score mean "fit for this student", so lists and lookups start with the best fits."""
-    from database import get_connection, get_latest_student_profile
+    from database import get_connection, get_latest_student_profile, remove_other_peoples_papers
+    remove_other_peoples_papers()
     student = get_latest_student_profile()
     interests = _as_list((student or {}).get("research_interests"))
     if not interests:

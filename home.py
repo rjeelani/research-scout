@@ -14,6 +14,7 @@ st.title("ResearchScout")
 st.markdown("Find researchers who work on what you care about, and write to them about their actual work.")
 
 status = get_orchestrator_status()
+connected = email_sender.is_available()
 profile = get_latest_student_profile() or {}
 search = jobs.status()
 interests = json.loads(profile.get("research_interests") or "[]")
@@ -36,8 +37,8 @@ steps = [
      "views/05_Import.py"),
     (status["pending_drafts"] + status["sent_emails"] > 0, "Write and read your drafts",
      f"{status['pending_drafts']} waiting for you" if status["pending_drafts"] else "Up to 10 at a time works well", "views/03_Generate.py"),
-    (email_sender.is_available(), "Connect your email account",
-     "Connected" if email_sender.is_available() else "Then send yourself a test before anyone else", "views/03_Generate.py"),
+    (connected, "Connect your email account",
+     "Connected" if connected else email_sender.SIGN_IN_AGAIN if email_sender.sign_in_expired() else "Then send yourself a test before anyone else", "views/03_Generate.py"),
 ]
 done = sum(s[0] for s in steps)
 st.progress(done / len(steps), text=f"{done} of {len(steps)} steps done")
@@ -51,6 +52,8 @@ for i, (finished, title, note, target) in enumerate(steps):
 
 if status["needs_review"]:
     st.warning(f"{status['needs_review']} emails may or may not have been sent. Check them under Emails, in the Outbox.")
+if status["bounced"]:
+    st.warning(f"Bounced emails: {status['bounced']}. Enter another address under Emails, in the Outbox.")
 if status["contacted"]:
     st.subheader("So far")
     a, b, c = st.columns(3)

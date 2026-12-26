@@ -60,7 +60,7 @@ HEALTHCARE_DOMAINS = (
 
 RESEARCH_HOSPITAL_DOMAINS = (
     "uhn.ca", "uhnresearch.ca", "sickkids.ca", "camh.ca", "sunnybrook.ca", "sinaihealth.ca", "lunenfeld.ca",
-    "baycrest.org", "unityhealth.to", "smh.ca", "hollandbloorview.ca", "wchospital.ca", "oicr.on.ca",
+    "baycrest.org", "unityhealth.to", "smh.ca", "hollandbloorview.ca", "wchospital.ca", "oicr.on.ca", "thp.ca", "tehn.ca", "nygh.on.ca", "hhsc.ca", "ohri.ca", "cheo.on.ca",
 )
 
 ACADEMIC_DOMAIN_SUFFIXES = (
@@ -75,11 +75,12 @@ UNIVERSITY_CA_PATTERNS = (
     "ryerson.ca", "tmu.ca", "carleton.ca", "uoguelph.ca",
     "uwo.ca", "uvic.ca", "ucalgary.ca", "ualberta.ca",
     "concordia.ca", "uqam.ca", "usherbrooke.ca", "ulaval.ca",
-    "umontreal.ca", "polymtl.ca", "etsmtl.ca",
+    "umontreal.ca", "polymtl.ca", "etsmtl.ca", "mcgill.ca", "sfu.ca", "trentu.ca", "ontariotechu.ca", "brocku.ca",
+    "lakeheadu.ca", "laurentian.ca", "nosm.ca", "wlu.ca", "uwindsor.ca", "guelphhumber.ca", "ocadu.ca", "unb.ca",
 )
 
 RESEARCH_INSTITUTE_DOMAINS = (
-    "rrna.ca",
+    "rrna.ca", "oahpp.ca", "iwh.on.ca", "ices.on.ca", "ontariohealth.ca", "cancercare.on.ca", "cifar.ca", "vectorinstitute.ai",
 )
 
 

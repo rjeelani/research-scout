@@ -91,7 +91,7 @@ def _find_investigator(message):
         if message.get("thread_id"):
             row = conn.execute("""
                 SELECT i.id, i.name, i.email FROM email_drafts d JOIN investigators i ON i.id = d.recipient_id
-                WHERE d.thread_id = ? AND d.status = 'sent' LIMIT 1
+                WHERE d.thread_id = ? AND d.status IN ('sent', 'bounced') LIMIT 1
             """, (message["thread_id"],)).fetchone()
             if row:
                 return dict(row)
@@ -172,7 +172,9 @@ def _process_message(gmail, message_id, config):
     if not inv:
         return None
     if sender.startswith(_BOUNCE_SENDERS):
-        process_bounce(inv["id"], message["subject"])
+        if _only_delayed(message["subject"], gmail.get_message_text(message_id)):
+            return None  # still being delivered: writing again now could reach them twice
+        process_bounce(inv["id"], message["subject"], message.get("thread_id"))
         classification = "bounced"
     else:
         body = strip_quoted_text(gmail.get_message_text(message_id))
@@ -186,11 +188,15 @@ def _process_message(gmail, message_id, config):
             "subject": message["subject"], "classification": classification}
 
 
-def process_bounce(investigator_id, subject=""):
-    from followup_scheduler import cancel_followups
+def _only_delayed(subject, text):
+    return bool(re.search(r"\(delay\)|\bdelayed\b|temporary (?:problem|failure|error)|will (?:continue to |keep )?(?:retry|try(?:ing)? again)",
+                          f"{subject} {(text or '')[:3000]}", re.I))
+
+
+def process_bounce(investigator_id, subject="", thread_id="", draft_id=None):
+    from database import mark_bounced
     log_email_event(investigator_id, "bounced", metadata={"subject": subject})
-    update_pipeline_status(investigator_id, "contacted", notes="The email bounced. Check the address.")
-    cancel_followups(investigator_id)
+    return mark_bounced(investigator_id, thread_id, draft_id)
 
 
 def process_reply(investigator_id, reply_subject, reply_body, classification=None):

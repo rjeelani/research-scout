@@ -50,6 +50,17 @@ def is_available():
         return False
 
 
+SIGN_IN_AGAIN = "Google signed you out. Open Emails, then Email account, and sign in again."
+
+
+def sign_in_expired():
+    from config import EMAIL_TRANSPORT
+    if EMAIL_TRANSPORT != "gmail":
+        return False
+    import gmail_sender
+    return gmail_sender.sign_in_expired()
+
+
 def describe_transport():
     from config import EMAIL_TRANSPORT, SENDER_EMAIL
     label = {"gmail": "Gmail", "outlook_browser": "Outlook (browser)"}.get(EMAIL_TRANSPORT, EMAIL_TRANSPORT)

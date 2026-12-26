@@ -71,7 +71,10 @@ if config.EMAIL_TRANSPORT == "gmail":
             "4. Search for **Google Auth Platform**, click **Get started**, and choose **External**.\n"
             "5. Under **Audience**, add your own Gmail address as a test user.\n"
             "6. Under **Clients**, create a client of type **Desktop app** and download its JSON file.\n"
-            "7. Add that file below.")
+            "7. Add that file below.\n\n"
+            "Google signs you out every 7 days while the project is in **Testing**, so you would sign in again each week. "
+            "To avoid that, open **Audience** and click **Publish app**, then sign in once more. Google will warn that the app is "
+            "unverified. That is expected, because it is your own copy. If the button is greyed out, the weekly sign-in is fine.")
     upload = st.file_uploader("Google sign-in file (JSON)", type=["json"], key="google_file")
     if upload and st.session_state.get("google_saved") != upload.file_id:
         try:

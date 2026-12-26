@@ -57,6 +57,9 @@ def global_block(automated=False):
             if sent < config.HUMAN_APPROVAL_REQUIRED_FIRST_N:
                 return (f"Safe mode: you approve the first {config.HUMAN_APPROVAL_REQUIRED_FIRST_N} "
                         f"emails yourself ({sent} sent so far).")
+    import email_sender
+    if email_sender.sign_in_expired():
+        return email_sender.SIGN_IN_AGAIN
     from rate_limiter import check_rate_limit
     allowed, message = check_rate_limit()
     return "" if allowed else message
@@ -85,6 +88,8 @@ def recipient_block(draft, automated=False, force=False):
     number = draft["followup_number"] or 0
     conn = get_connection()
     try:
+        bounced = conn.execute("SELECT 1 FROM email_drafts WHERE LOWER(recipient_email) = LOWER(?) AND status = 'bounced'",
+                               (address,)).fetchone()
         row = conn.execute("SELECT * FROM pipeline_status WHERE investigator_id = ?",
                            (draft["recipient_id"],)).fetchone()
         already = conn.execute("""
@@ -105,6 +110,8 @@ def recipient_block(draft, automated=False, force=False):
         return "This PI is marked as rejected."
     if already:
         return "This email was already sent, or may have been."
+    if bounced:
+        return "An email to this address bounced. Open it under Bounced in the Outbox to enter another address."
     if number:
         if status != "contacted":
             return "No first email is on record, so there is nothing to follow up on."
@@ -153,12 +160,23 @@ def same_person_contacted(draft):
     return next((r["email"] or "another listing" for r in rows if person[0] and name_parts(r["name"] or "") == person), "")
 
 
+def _paper_doubt(draft):
+    from database import get_publications
+    from email_generator import authorship_doubt, paper_named_in
+    inv = get_investigator(draft["recipient_id"]) if draft["recipient_id"] else None
+    paper = paper_named_in(draft["draft_text"] or "", get_publications(draft["recipient_id"])) if inv else None
+    return authorship_doubt(paper, inv) if paper else ""
+
+
 def needs_individual_review(draft):
     """Why a first email may only be sent one at a time, by a person looking at it, or ''."""
     if draft["followup_number"]:
         return ""
     if is_unverified(draft["recipient_id"], draft["email_source"]):
         return "The address is a guess or does not match the name. Check it, then send this one by itself."
+    doubt = _paper_doubt(draft)
+    if doubt:
+        return doubt
     other = same_person_contacted(draft)
     if other:
         return f"Someone with this name was already contacted ({other}). Send this only if it is a different person."
@@ -217,6 +235,23 @@ def record_manual_send(draft_id):
         return False
     _record_sent(draft, "manual_outside_app")
     return True
+
+
+def redraft_to_new_address(draft_id, address):
+    """After a bounce, copy the email into a new draft for another address. Returns (draft id or None, message)."""
+    from database import save_draft, update_investigator
+    from scraper.base import EMAIL_RE, match_email_to_name
+    draft, address = get_email_draft(draft_id), (address or "").strip().lower()
+    if not draft or draft["status"] != "bounced":
+        return None, "That email did not bounce."
+    if not EMAIL_RE.fullmatch(address):
+        return None, "That doesn't look like an email address."
+    if address == (draft["recipient_email"] or "").strip().lower():
+        return None, "That's the address that bounced. Enter a different one."
+    update_investigator(draft["recipient_id"], email=address, email_source="manual",
+                        email_verified=match_email_to_name(draft["recipient_name"] or "", address))
+    new_id = save_draft(get_investigator(draft["recipient_id"]), draft["subject"], draft["draft_text"], draft["confidence_score"])
+    return (new_id, "Draft ready under Waiting for you.") if new_id else (None, "They were already emailed at another address.")
 
 
 def _original_thread(draft):

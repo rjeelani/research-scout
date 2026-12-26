@@ -92,6 +92,8 @@ with tab_outbox:
         for message in dict.fromkeys(st.session_state.pop("send_report", [])):
             st.warning(message)
 
+    if choice != "bounced" and count_email_drafts("bounced"):
+        st.warning(f"Bounced emails: {count_email_drafts('bounced')}. Choose Bounced above to enter another address.")
     if not drafts:
         st.info("Nothing here.")
     per_page = 20
@@ -106,6 +108,9 @@ with tab_connect:
     st.markdown(f"**Sending through:** {email_sender.describe_transport()}")
     if email_sender.is_available():
         st.success("Set up")
+    elif email_sender.sign_in_expired():
+        st.error("Google signed you out, which happens every 7 days while your Google project is in Testing. "
+                 "Sign in again below. The Settings page explains how to avoid it.")
     else:
         st.warning("Not connected yet")
     if config.EMAIL_TRANSPORT == "outlook_browser":

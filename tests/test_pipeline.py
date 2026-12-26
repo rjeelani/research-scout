@@ -121,7 +121,7 @@ def test_pubmed_keeps_only_this_persons_toronto_papers():
         {"title": "namesake", "authors": ["Jane Smith"], "affiliations": {"Jane Smith": "Boston, USA"}},
         {"title": "no authors"},
     ]
-    assert [p["title"] for p in _filter_pubs_by_author(papers, "Jane", "Smith")] == ["right", "initial"]
+    assert [p["title"] for p in _filter_pubs_by_author(papers, "Jane Smith")] == ["right", "initial"]
 
 
 def test_profile_enrichment_keeps_known_values(make_pi, monkeypatch):

@@ -63,11 +63,28 @@ def _interest_topics(student_profile):
 
 def _paper_role(paper, pi_name):
     """'lead' for first or last author, 'coauthor' for any other, '' when the authors are unknown."""
-    authors = [str(a).lower() for a in _load_list(paper.get("authors"))]
-    last = _get_last_name(pi_name).lower()
-    if not authors or not last:
+    from scraper.base import is_author
+    authors = [str(a) for a in _load_list(paper.get("authors"))]
+    if not authors or not pi_name:
         return ""
-    return "lead" if authors[-1].endswith(last) or authors[0].endswith(last) else "coauthor"
+    return "lead" if is_author(authors[0], pi_name) or is_author(authors[-1], pi_name) else "coauthor"
+
+
+def authorship_doubt(paper, investigator):
+    """Why this paper might be by someone else with the same name, or ''."""
+    from scraper.base import works_there
+    place = paper.get("affiliation") or ""
+    if works_there(place, investigator.get("department") or "", investigator.get("email") or ""):
+        return ""
+    return (f"The paper lists this author at \"{place[:140].strip()}\", which doesn't match where we found them. "
+            "Check it's the same person, then send this one by itself.")
+
+
+def paper_named_in(text, publications):
+    """The stored paper an email mentions first, or None."""
+    named = [(text.find(title), p) for p in publications
+             if (title := (p.get("title") or "").strip().rstrip(".").replace('"', "'")) and title in text]
+    return min(named, key=lambda n: n[0])[1] if named else None
 
 
 def paper_is_about(topic, paper):
@@ -90,6 +107,7 @@ def _select_best_paper(publications, topics=(), pi_name=None):
         score += 25 * bool(on_topic) + sum(4 if find(t, title) else 2 for t in on_topic)
         score += max(0, 10 - 2 * (this_year - (pub.get("year") or 0)))
         score += 3 if pub.get("abstract") else 0
+        score -= 15 if pub.get("doubt") else 0
         if best_score is None or score > best_score:
             best, best_score = pub, score
     return best
@@ -108,8 +126,7 @@ def _paper_terms(paper, limit=2):
     for keyword in map(str, _load_list(paper.get("author_keywords"))):
         keyword = " ".join(keyword.split()).strip(" .;")
         if not re.fullmatch(r"[A-Za-z][A-Za-z0-9 \-]{3,38}", keyword) or len(keyword.split()) > 4 \
-                or keyword.lower() in _VAGUE_TERMS \
-                or not (" " in keyword or keyword.lower().endswith(("s", "y", "tion", "ing", "ment"))):  # not "enhancer"
+                or not _is_specific(keyword):
             continue
         if keyword.lower() in title.lower():
             continue  # the title is already quoted in the email
@@ -123,6 +140,33 @@ def _paper_terms(paper, limit=2):
         chosen.append(term)
     chosen.sort(key=lambda t: " " not in t and "-" not in t)  # "soil carbon storage" says more than "soil"
     return chosen[:limit]
+
+
+def _is_specific(keyword):
+    """Whether "your work on X" says something. "Access" and "cohort study" do not; "neurogenesis" does."""
+    word = keyword.lower()
+    if word in _VAGUE_TERMS or re.search(r"\b(?:stud(?:y|ies)|reviews?|trials?|surveys?|analys[ei]s|methods?|reliability|guidelines?"
+                                         r"|outcomes?|linkage|quality|risk factors?|public health|health care|healthcare)$", word):
+        return False
+    return " " in word or "-" in word or bool(re.search(r"(?:graphy|genesis|osis|itis|emia|oma|omas|ology|omics|lepsy|plasticity|lingualism"
+                                                        r"|trophy|phagy|ptosis|pathy|cytes|therapy)$", word))
+
+
+def _second_paper(publications, paper, topics, pi_name):
+    """Another recent paper they led on the student's interests, when its title is short enough to quote."""
+    if not paper or _paper_role(paper, pi_name) != "lead":
+        return None
+    words = set(re.findall(r"[a-z]{4,}", paper["title"].lower()))
+    for pub in sorted(publications or [], key=lambda p: p.get("year") or 0, reverse=True):
+        title = (pub.get("title") or "").strip()
+        other = set(re.findall(r"[a-z]{4,}", title.lower()))
+        if (pub.get("doubt") or not title or len(title.split()) > 16 or any(w in title.lower() for w in _SKIP_PAPERS)
+                or (pub.get("year") or 0) < date.today().year - 4 or _paper_role(pub, pi_name) != "lead"
+                or len(words & other) > len(words | other) * 0.4):  # a preprint or part two of the same work
+            continue
+        if any(paper_is_about(t, pub) for t in topics):
+            return pub
+    return None
 
 
 def _known_topics(keywords, topics, strongest_overlap=""):
@@ -176,7 +220,8 @@ def _introduction():
 
 def _paper_label(paper, pi_name=""):
     """'your 2025 paper "Title" (Journal)', or how they are really connected to it."""
-    year = f"{paper['year']} " if paper.get("year") else ""
+    this_year = date.today().year
+    year = "" if not paper.get("year") else "recent " if paper["year"] > this_year else f"{paper['year']} "
     title = paper["title"].strip().rstrip(".").replace('"', "'")
     if _paper_role(paper, pi_name) == "coauthor":
         return f'the {year}paper "{title}", which you co-authored'
@@ -200,7 +245,7 @@ def _shared(paper, profile_text, facts, keywords=""):
     return [(t, phrase) for t, phrase in found if phrase][:2]
 
 
-def _opening(paper, topics, department, facts, profile_text, pi_name, keywords=""):
+def _opening(paper, topics, department, facts, profile_text, pi_name, keywords="", second=None):
     """Say why this person, using the strongest evidence there is."""
     shared = _shared(paper, profile_text, facts, keywords)
     interests = _join(t for t, _ in shared)
@@ -209,12 +254,11 @@ def _opening(paper, topics, department, facts, profile_text, pi_name, keywords="
         # A co-author phrase ends in a clause of its own, so what follows needs a new sentence.
         coauthored = label.endswith("co-authored")
         terms = [t for t in _paper_terms(paper) if t.lower() not in interests.lower()]
-        if shared:
-            opening = f"I'm interested in {interests}, and I'm writing because of {label}."
-            return opening + (f" I'd like to learn more about your work on {_join(terms)}."
-                              if terms and not coauthored else " I'd like to learn more about this line of work.")
-        return f"I'm writing about {label}. " + (f"I'd like to learn more about {_join(terms)}." if terms
-                                                 else "I'd like to learn more about this line of work.")
+        opening = f"I'm interested in {interests}, and I'm writing because of {label}." if shared else f"I'm writing about {label}."
+        # Say one more specific thing, or nothing. A filler sentence reads like a form letter.
+        if terms and not coauthored:
+            return f"{opening} I'd like to learn more about your work on {_join(terms)}."
+        return f"{opening} I also came across {_paper_label(second, pi_name)}." if second else opening
     if shared:
         # Only nouns read well after "mentions": "stem cells" yes, "genomic" no.
         named = [p for t, p in shared if p.lower().rstrip("s") != t.lower().rstrip("s")
@@ -226,7 +270,7 @@ def _opening(paper, topics, department, facts, profile_text, pi_name, keywords="
     return f"I'm looking for undergraduate research experience in {department or 'your field'} and came across your lab."
 
 
-def _template_body(paper, topics, department, facts, pi_text, has_attachments, profile_text="", pi_name="", source="", keywords=""):
+def _template_body(paper, topics, department, facts, pi_text, has_attachments, profile_text="", pi_name="", source="", keywords="", second=None):
     intro = _introduction()
     skills = _relevant_skills(facts["skills"], pi_text)
     intro += f", and I have experience with {_join(skills)}." if skills else "."
@@ -238,7 +282,7 @@ def _template_body(paper, topics, department, facts, pi_text, has_attachments, p
         ask = "You're listed as an NSERC USRA supervisor, so I wanted to ask: do you expect to have room for an undergraduate this year?"
     else:
         ask = "Do you have any openings for an undergraduate this year, or could you suggest someone who might?"
-    return f"{_opening(paper, topics, department, facts, profile_text, pi_name, keywords)}\n\n{intro}\n\n{ask}"
+    return f"{_opening(paper, topics, department, facts, profile_text, pi_name, keywords, second)}\n\n{intro}\n\n{ask}"
 
 
 def _subject(paper, topics, last_name, facts, profile_text="", keywords="", pi_name=""):
@@ -355,22 +399,33 @@ def generate_email(pi_name, pi_title=None, keywords="", research_summary="", pub
         written = _ollama_email(pi_name, department, paper, topics, facts, pi_text, has_attachments)
     subject, text = written or (
         _subject(paper, topics, last_name, facts, profile_text, keywords, pi_name),
-        _template_body(paper, topics, department, facts, pi_text, has_attachments, profile_text, pi_name, source, keywords),
+        _template_body(paper, topics, department, facts, pi_text, has_attachments, profile_text, pi_name, source, keywords,
+                       _second_paper(publications, paper, facts["topics"], pi_name)),
     )
     signature = "\n".join(x for x in ("Best,", config.CONTACT_NAME, config.SENDER_EMAIL) if x)
     return subject, f"Dear Dr. {last_name},\n\n{text}\n\n{signature}", _confidence(paper, topics, facts)
 
 
+def papers_by(investigator):
+    """Stored papers that really list this person as an author."""
+    from database import get_publications
+    from scraper.base import is_author
+    papers = get_publications(investigator["id"])
+    return [p for p in papers if not _load_list(p.get("authors"))
+            or any(is_author(str(a), investigator["name"]) for a in _load_list(p["authors"]))]
+
+
 def draft_for_investigator(investigator, student_profile=None, use_ollama=True, strongest_overlap=""):
     """Write and save a draft for a PI. Returns the draft id, or None if they were already emailed."""
     from config import get_attachments
-    from database import get_publications, save_draft
+    from database import save_draft
     if not investigator.get("pubmed_checked"):
         from scraper.pubmed import look_up_papers
         look_up_papers(investigator["id"], investigator["name"])  # an email about a real paper beats a vague one
+    papers = [{**p, "doubt": authorship_doubt(p, investigator)} for p in papers_by(investigator)]
     subject, body, confidence = generate_email(
         investigator["name"], investigator.get("title"), investigator.get("keywords") or "",
-        investigator.get("research_summary") or "", get_publications(investigator["id"]),
+        investigator.get("research_summary") or "", papers,
         department=investigator.get("department") or "", student_profile=student_profile,
         use_ollama=use_ollama, has_attachments=bool(get_attachments()), strongest_overlap=strongest_overlap,
         source=investigator.get("source") or "",

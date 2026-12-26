@@ -257,7 +257,7 @@ def get_orchestrator_status() -> Dict:
             "sending": drafts.get("sending", 0),
             "sent_emails": drafts.get("sent", 0),
             "failed_emails": drafts.get("failed", 0),
-            "needs_review": drafts.get("needs_review", 0),
+            "needs_review": drafts.get("needs_review", 0), "bounced": drafts.get("bounced", 0),
             "conversion_rate": round(replied / contacted * 100, 1) if contacted else 0,
             "safe_mode": config.SAFE_MODE,
             "kill_switch_active": _is_kill_switch_active(),

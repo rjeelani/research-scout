@@ -144,3 +144,20 @@ def test_outbox_shows_the_paper_the_draft_names(make_pi):
     save_draft(pi, "Subject", 'About your 2020 paper "Older paper".', 0.8)
     shown = " ".join(m.value for m in _open("views/03_Generate.py").markdown)
     assert "The older abstract." in shown and "The newer abstract." not in shown
+
+
+def test_bounced_email_gets_a_new_draft_from_the_outbox(make_pi, outbox):
+    from reply_detector import process_bounce
+    from sending import send_draft
+    pi = make_pi()
+    bounced = save_draft(pi, "Subject", "Hello", 0.8)
+    send_draft(bounced)
+    process_bounce(pi["id"])
+    page = _open("views/03_Generate.py")
+    assert any("Bounced emails: 1" in w.value for w in page.warning)
+    page.selectbox(key="outbox_filter").select("bounced").run()
+    page.text_input(key=f"address_{bounced}").input("j.smith@sickkids.ca").run()
+    page.button(key=f"redraft_{bounced}").click().run()
+    assert not page.exception
+    from database import get_email_drafts
+    assert [d["recipient_email"] for d in get_email_drafts("draft")] == ["j.smith@sickkids.ca"]

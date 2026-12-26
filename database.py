@@ -186,6 +186,7 @@ def _migrate_publications_enhanced(cursor):
         ("doi", "TEXT"),
         ("citation_count", "INTEGER"),
         ("funding_acknowledgments", "TEXT"),
+        ("affiliation", "TEXT"),
     ]:
         if col_name not in existing:
             cursor.execute(f"ALTER TABLE publications ADD COLUMN {col_name} {col_type}")
@@ -509,7 +510,7 @@ def save_draft(investigator, subject, body, confidence=None, sent_by="pipeline",
         conn.execute("BEGIN IMMEDIATE")
         rows = conn.execute(
             "SELECT id, status FROM email_drafts WHERE recipient_id = ? AND COALESCE(followup_number, 0) = ? "
-            "AND status != 'discarded' ORDER BY id DESC", (inv_id, followup_number)).fetchall()
+            "AND status NOT IN ('discarded', 'bounced') ORDER BY id DESC", (inv_id, followup_number)).fetchall()
         if any(r["status"] in ("sent", "sending", "needs_review") for r in rows):
             conn.rollback()
             return None
@@ -531,6 +532,34 @@ def save_draft(investigator, subject, body, confidence=None, sent_by="pipeline",
                   subject, followup_number, confidence, key, sent_by, email_source)).lastrowid
         conn.commit()
         return draft_id
+    finally:
+        conn.close()
+
+
+def mark_bounced(investigator_id, thread_id="", draft_id=None):
+    """Record that the last email never arrived.
+
+    A first email that bounced reached nobody, so the person counts as not yet emailed and can be written to
+    at another address. Returns the bounced draft's id, or None when it was a follow-up or nothing matches.
+    """
+    conn = get_connection()
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        conn.execute("UPDATE pipeline_status SET next_followup_date = NULL WHERE investigator_id = ?", (investigator_id,))
+        row = conn.execute("""
+            SELECT id, COALESCE(followup_number, 0) AS number FROM email_drafts WHERE recipient_id = ? AND status = 'sent'
+            AND (? = '' OR thread_id = ?) AND (? IS NULL OR id = ?) ORDER BY id DESC LIMIT 1
+        """, (investigator_id, thread_id or "", thread_id or "", draft_id, draft_id)).fetchone()
+        replied = conn.execute("SELECT 1 FROM pipeline_status WHERE investigator_id = ? AND (replied = 1 OR status = 'replied')",
+                               (investigator_id,)).fetchone()
+        first_email = bool(row) and not row["number"] and not replied
+        if first_email:
+            conn.execute("UPDATE email_drafts SET status = 'bounced', idempotency_key = NULL, last_error = ? WHERE id = ?",
+                         ("The email bounced, so nobody received it.", row["id"]))
+            conn.execute("UPDATE pipeline_status SET status = 'approved', date_contacted = NULL, followup_count = 0, notes = ? "
+                         "WHERE investigator_id = ?", ("The email bounced. Find another address.", investigator_id))
+        conn.commit()
+        return row["id"] if first_email else None
     finally:
         conn.close()
 
@@ -634,8 +663,34 @@ def insert_publications(investigator_id, pubs):
             pub.get("doi", ""), pub.get("citation_count"),
             _json.dumps(pub.get("funding_acknowledgments", [])),
         ))
+        if pub.get("affiliation") and pub.get("pmid"):  # also fills it in on papers stored earlier
+            cursor.execute("UPDATE publications SET affiliation = ? WHERE investigator_id = ? AND pmid = ?",
+                           (pub["affiliation"], investigator_id, pub["pmid"]))
     conn.commit()
     conn.close()
+
+def remove_other_peoples_papers():
+    """Drop stored papers whose authors do not include the person they are filed under, and fix years dated ahead."""
+    import json as _json
+    from scraper.base import is_author
+    conn = get_connection()
+    try:
+        rows = conn.execute("SELECT p.id, p.authors, i.name FROM publications p JOIN investigators i ON i.id = p.investigator_id").fetchall()
+        wrong = []
+        for row in rows:
+            try:
+                authors = _json.loads(row["authors"] or "[]")
+            except ValueError:
+                continue
+            if isinstance(authors, list) and authors and not any(is_author(str(a), row["name"]) for a in authors):
+                wrong.append((row["id"],))
+        conn.executemany("DELETE FROM publications WHERE id = ?", wrong)
+        conn.execute("UPDATE publications SET year = ? WHERE year > ?", (date.today().year, date.today().year))
+        conn.commit()
+        return len(wrong)
+    finally:
+        conn.close()
+
 
 def init_pipeline_status(investigator_id):
     conn = get_connection()

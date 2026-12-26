@@ -188,6 +188,73 @@ def name_parts(name):
     return (words[0], words[-1]) if len(words) > 1 else ("", words[0] if words else "")
 
 
+# Short forms that are really the same name. Sharing a beginning is not enough: Hong is not Hongbo.
+_NICKNAMES = [set(group.split()) for group in (
+    "alexander alexandra alex sandy", "andrew andy drew", "anthony antonio tony", "benjamin ben", "charles charlie chuck",
+    "christopher christine christina christopher chris", "daniel danielle dan danny", "david dave", "deborah debra deb",
+    "donald don", "douglas doug", "edward ed eddie ted", "elizabeth liz beth", "frederick fred", "geoffrey geoff", "gregory greg",
+    "jacob jake", "jacqueline jackie", "james jim jamie", "jeffrey jeff", "jennifer jen jenny", "jessica jess", "john jack",
+    "jonathan jon", "joseph joe", "joshua josh", "katherine kathryn catherine kate kathy cathy katie", "kenneth ken", "kimberly kim",
+    "lawrence larry", "margaret maggie peggy", "matthew matt", "michael mike", "nathaniel nathan nate", "nicholas nick", "pamela pam",
+    "patricia pat patty tricia", "patrick pat", "peter pete", "philip phillip phil", "rebecca becky", "richard rich rick dick",
+    "robert rob bob", "ronald ron", "samuel samantha sam", "stephanie steph", "stephen steven steve", "susan sue", "theodore ted",
+    "theresa teresa terry", "thomas tom", "timothy tim", "valerie val", "victoria vicky", "vincent vince", "william will bill",
+    "zachary zach")]
+
+
+_SURNAME_PARTS = {"de", "da", "di", "del", "della", "der", "den", "van", "von", "la", "le", "el", "al", "bin", "ibn", "dos", "st", "ten", "ter"}
+
+
+def _given_names(name):
+    words = [re.sub(r"[^a-z]", "", w) for w in _plain(name).replace(",", " ").split()]
+    words = [w for w in words if w and w not in ("dr", "prof", "professor") and w not in _DEGREES]
+    return words[:1] + [w for w in words[1:-1] if w not in _SURNAME_PARTS]
+
+
+def is_author(author, name):
+    """Whether a printed author ("Jane A Smith") can be this person. Surname, given name and any middle initial must agree."""
+    person = normalize_name(name) or name
+    (_, author_last), (first, last) = name_parts(author), name_parts(person)
+    theirs, ours = _given_names(author), _given_names(person)
+    if not theirs or not ours or not first or author_last != last:
+        return False
+    # "Hai Ying" and "Hai-Ying" are one name printed two ways.
+    if len(theirs[0]) > 1 and len(ours[0]) > 1 and (theirs[0] in ("".join(ours[:2]), "".join(ours))
+                                                    or ours[0] in ("".join(theirs[:2]), "".join(theirs))):
+        return True
+    if len(theirs[0]) == 1 or len(ours[0]) == 1:
+        same = theirs[0][0] == ours[0][0]
+    else:
+        # "Ibukun-Oluwa" also prints as "Ibukun", but a short half such as Hong-Bo is not Hong.
+        halves = [_plain(n).split()[0].split("-")[0] for n in (author, person)]
+        same = theirs[0] == ours[0] or any(len(h) > 4 and h == other for h, other in zip(halves, (ours[0], theirs[0]), strict=True)) or any({theirs[0], ours[0]} <= group for group in _NICKNAMES)
+    middles_clash = len(theirs) > 1 and len(ours) > 1 and theirs[1][0] != ours[1][0]
+    return same and not middles_clash
+
+
+_WORKPLACES = {
+    "uhn": r"University Health Network|\bUHN\b|Toronto General|Toronto Western|Princess Margaret|Krembil|Toronto Rehab|\bKITE\b|Ajmera|McEwen",
+    "sickkids": r"Sick ?Kids|Sick Children|Peter Gilgan", "sunnybrook": r"Sunnybrook|Hurvitz|Odette|Schulich Heart",
+    "camh": r"Addiction and Mental Health|\bCAMH\b", "sinai": r"Sinai|Lunenfeld", "lunenfeld": r"Sinai|Lunenfeld", "unityhealth": r"Unity Health|St\.? Michael|St\.? Joseph",
+    "smh": r"Unity Health|St\.? Michael", "baycrest": r"Baycrest|Rotman Research", "wchospital": r"Women's College",
+    "hollandbloorview": r"Holland Bloorview|Bloorview", "oahpp": r"Public Health Ontario|Agency for Health Protection",
+    "iwh.": r"Institute for Work", "ices.": r"\bICES\b|Clinical Evaluative Sciences", "ontariohealth": r"Ontario Health|Cancer Care Ontario",
+}
+
+
+def works_there(address, department="", email=""):
+    """Whether an author's printed address fits where we know this person works. True when there is nothing to compare."""
+    address, email = address or "", (email or "").lower()
+    if not address.strip() or re.search(r"University of Toronto", address, re.I) or email and email in address.lower():
+        return True
+    known = f"{department} {email.rpartition('@')[2]}".lower()
+    expected = [pattern for key, pattern in _WORKPLACES.items() if key in known]
+    if expected:
+        return any(re.search(pattern, address, re.I) for pattern in expected)
+    # University people often print only their hospital, so only another university is a warning sign.
+    return not re.search(r"\bUniversit", address) or any(re.search(p, address, re.I) for p in _WORKPLACES.values())
+
+
 def match_email_to_name(name, email):
     """How well an address fits a name: exact, initials, partial or unverified."""
     first, last = name_parts(name)

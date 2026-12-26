@@ -5,7 +5,7 @@ import xml.etree.ElementTree as ET
 import requests
 from datetime import date
 
-from scraper.base import EMAIL_RE, _plain, name_parts, pick_email
+from scraper.base import EMAIL_RE, _plain, is_author, name_parts, pick_email
 from database import get_connection, insert_publications, update_investigator
 
 logger = logging.getLogger(__name__)
@@ -47,7 +47,7 @@ def find_publications(name, limit=10):
     pmids = [el.text for el in root.findall(".//IdList/Id") if el.text]
     if not pmids:
         return []
-    return _filter_pubs_by_author(_parse_pubmed_xml(_get(PUBMED_FETCH_URL, {"id": ",".join(pmids)})), first, last)
+    return _filter_pubs_by_author(_parse_pubmed_xml(_get(PUBMED_FETCH_URL, {"id": ",".join(pmids)})), name)
 
 
 def find_people_by_interests(interests, per_interest=1000, years=4):
@@ -62,8 +62,9 @@ def find_people_by_interests(interests, per_interest=1000, years=4):
     for row in conn.execute("SELECT id, name FROM investigators"):
         first, last = name_parts(row["name"])
         if first and len(last) > 1:
-            people.setdefault(last, []).append((row["id"], first))
+            people.setdefault(last, []).append((row["id"], row["name"]))
     conn.close()
+    names = {inv_id: name for group in people.values() for inv_id, name in group}
 
     found, since = {}, date.today().year - years
     for interest in interests:
@@ -84,7 +85,7 @@ def find_people_by_interests(interests, per_interest=1000, years=4):
             for inv_id in _known_leads(paper, people):
                 found.setdefault(inv_id, {})[paper["pmid"]] = paper
     for inv_id, papers in found.items():
-        insert_publications(inv_id, list(papers.values()))
+        insert_publications(inv_id, _with_own_address(papers.values(), names[inv_id]))
         _keep_printed_address(inv_id, list(papers.values()))
     return len(found)
 
@@ -96,10 +97,9 @@ def _keep_printed_address(investigator_id, papers):
     person = get_investigator(investigator_id)
     if not person or person.get("email"):
         return
-    first, last = name_parts(person["name"])
     for paper in sorted(papers, key=lambda p: p.get("year") or 0, reverse=True):
         for author, place in (paper.get("affiliations") or {}).items():
-            if not first or not _is_author(author, first, last):
+            if not is_author(author, person["name"]):
                 continue
             email, quality = pick_email(person["name"], EMAIL_RE.findall(place or ""))
             if quality in ("exact", "initials", "partial") and _is_institutional_email(email):
@@ -117,8 +117,8 @@ def _known_leads(paper, people):
         if not re.search(r"Toronto|Mississauga|Scarborough", (paper.get("affiliations") or {}).get(author) or ""):
             continue
         last = re.sub(r"[^a-z]", "", words[-1])
-        same = [(inv_id, first) for inv_id, first in people.get(last, [])
-                if len(first) > 1 and _is_author(author, first, last)]
+        same = [(inv_id, name_parts(name)[0]) for inv_id, name in people.get(last, [])
+                if len(name_parts(name)[0]) > 1 and is_author(author, name)]
         if len({first for _, first in same}) == 1:  # "Dan Lee" and "Daniel Lee" may be two people, so skip those
             ids.update(inv_id for inv_id, _ in same)
     return ids
@@ -160,7 +160,7 @@ def look_up_papers(investigator_id, name):
         return False
     updates = {"pubmed_checked": date.today().isoformat()}
     if pubs:
-        insert_publications(investigator_id, pubs)
+        insert_publications(investigator_id, _with_own_address(pubs, name))
         _keep_printed_address(investigator_id, pubs)
         funding = _extract_funding(pubs)
         if funding:
@@ -169,32 +169,24 @@ def look_up_papers(investigator_id, name):
     return bool(pubs)
 
 
-def _is_author(author, first, last):
-    """Whether a PubMed author ("Jane A Smith") is this person. Both names must agree."""
-    words = [re.sub(r"[^a-z]", "", w) for w in _plain(author).split()]
-    words = [w for w in words if w]
-    if len(words) < 2 or words[-1] != last:
-        return False
-    given = words[0]
-    if len(given) == 1 or len(first) == 1:
-        return given[0] == first[0]
-    return given == first or (min(len(given), len(first)) >= 3 and (given.startswith(first) or first.startswith(given)))
+def _with_own_address(pubs, name):
+    """Each paper with the address printed beside this person, which helps tell namesakes apart."""
+    return [{**p, "affiliation": next((place for author, place in (p.get("affiliations") or {}).items()
+                                       if place and is_author(author, name)), "")} for p in pubs]
 
 
-def _filter_pubs_by_author(pubs, first_name, last_name):
+def _filter_pubs_by_author(pubs, name):
     """Keep only papers this person is an author of. No author list means no evidence, so drop it."""
-    first, last = name_parts(f"{first_name} {last_name}")
-
     def written_by_them(pub):
         for author in pub["authors"] if isinstance(pub.get("authors"), list) else []:
-            if _is_author(author, first, last):
+            if is_author(author, name):
                 place = (pub.get("affiliations") or {}).get(author)
                 # The search matches any author's address, so check this author's own.
                 if place is None or re.search(r"Toronto|Mississauga|Scarborough", place):
                     return True
         return False
 
-    return [p for p in pubs if first and written_by_them(p)]
+    return [p for p in pubs if written_by_them(p)]
 
 
 def _parse_pubmed_xml(xml_content):
@@ -222,6 +214,9 @@ def _parse_pubmed_xml(xml_content):
                 year = int(medline_date.text[:4]) if medline_date is not None and medline_date.text else 0
             else:
                 year = int(year_el.text)
+            if year > date.today().year:  # an issue dated ahead: use the day it appeared online
+                online = article.findtext(".//ArticleDate/Year")
+                year = min(int(online), date.today().year) if online else date.today().year
 
             pmid_el = article.find(".//PMID")
             pmid = pmid_el.text if pmid_el is not None else ""

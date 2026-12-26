@@ -81,6 +81,8 @@ The Home page walks you through the rest, and nothing can be sent until you turn
 3. Create a client of type "Desktop app", download its JSON file, and add it on the Settings page.
 4. Sign in under **Emails > Email account**.
 
+While the Google project is in "Testing", [Google ends the sign-in after 7 days](https://support.google.com/cloud/answer/15549945). The app tells you when that happens and holds your emails until you sign in again. Publishing the project under "Audience" avoids it.
+
 The app asks for permission to send mail and to read mail. It reads headers to spot replies, and opens only messages from people you contacted.
 
 ### Or use Outlook
@@ -169,7 +171,8 @@ Every email, from any button or command, goes through `sending.send_draft()`:
 3. The same address is never sent a second first email, and nobody who replied gets a follow-up.
 4. If the connection drops mid-send, the draft is marked "check whether sent" and is never retried by itself.
 5. Only known university and research-hospital addresses are allowed. Guessed addresses need a person to press Send.
-6. Sending pauses if too many emails bounce.
+6. Sending pauses if too many emails bounce. A bounced address is never used again, but you can enter another one.
+7. A paper is only used if its author's full name matches. If the author's printed workplace does not fit, you are asked to check first.
 
 ## Limits
 

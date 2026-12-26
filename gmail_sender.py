@@ -8,6 +8,7 @@ from email.mime.multipart import MIMEMultipart
 from email.mime.base import MIMEBase
 from email import encoders
 
+from google.auth.exceptions import RefreshError
 from google.auth.transport.requests import Request
 from google.oauth2.credentials import Credentials
 from google_auth_oauthlib.flow import InstalledAppFlow
@@ -25,6 +26,7 @@ SCOPES = [
 
 _creds = None
 _service = None
+_refused_token = None  # modified time of a saved sign-in that Google no longer accepts
 
 
 def _get_paths():
@@ -52,13 +54,32 @@ def _save_token():
         logger.info(f"Gmail token saved to {token_path}")
 
 
+def _token_time():
+    try:
+        return os.path.getmtime(_get_paths()[1])
+    except OSError:
+        return None
+
+
+def sign_in_expired():
+    """Whether you signed in before but Google now wants you to do it again. Being offline does not count."""
+    if _token_time() is None:
+        return False
+    return not is_available() and _refused_token == _token_time()
+
+
 def _refresh_if_needed():
-    global _creds
+    global _creds, _refused_token
     if _creds and _creds.expired and _creds.refresh_token:
         try:
             _creds.refresh(Request())
             _save_token()
             logger.info("Gmail token refreshed successfully")
+        except RefreshError as e:
+            logger.error(f"Gmail sign-in is no longer accepted: {e}")
+            _creds = None
+            if not getattr(e, "retryable", False):
+                _refused_token = _token_time()
         except Exception as e:
             logger.error(f"Gmail token refresh failed: {e}")
             _creds = None
@@ -86,7 +107,7 @@ def is_available():
     creds_path, token_path = _get_paths()
     if not os.path.exists(creds_path):
         return False
-    if not os.path.exists(token_path):
+    if not os.path.exists(token_path) or _refused_token == _token_time():
         return False
     _load_token()
     if not _creds:

@@ -3,7 +3,7 @@ import zlib
 import streamlit as st
 
 
-DRAFT_LABELS = {"draft": "Waiting for you", "needs_review": "Check whether sent", "failed": "Failed", "sent": "Sent"}
+DRAFT_LABELS = {"draft": "Waiting for you", "needs_review": "Check whether sent", "failed": "Failed", "bounced": "Bounced", "sent": "Sent"}
 
 EMAIL_VERIFIED_LABELS = {
     "exact": "matches their name",
@@ -78,11 +78,10 @@ def render_program_card(program):
 def _about_the_work(draft):
     """The paper behind a draft, so the student can read it and add a sentence of their own."""
     from database import get_latest_student_profile, get_publications
-    from email_generator import _interest_topics, _select_best_paper
+    from email_generator import _interest_topics, _select_best_paper, paper_named_in
     papers = get_publications(draft["recipient_id"])
     # The one the email names, even if a newer search would now pick another.
-    paper = next((p for p in papers if p.get("title") and
-                  p["title"].strip().rstrip(".").replace('"', "'") in draft["draft_text"]), None) or \
+    paper = paper_named_in(draft["draft_text"], papers) or \
         _select_best_paper(papers, _interest_topics(get_latest_student_profile()), draft["recipient_name"])
     if not paper:
         st.caption("No paper found for this person, so the draft is general. Read their website and add something specific.")
@@ -119,9 +118,23 @@ def render_draft(draft, blocked=""):
             _about_the_work(draft)
         if status == "sent":
             st.caption(f"Sent {draft.get('sent_date') or ''}")
+            if not draft["followup_number"] and st.button("It bounced", key=f"bounced_{did}",
+                                                          help="Only if you got a message saying it could not be delivered."):
+                from reply_detector import process_bounce
+                process_bounce(draft["recipient_id"], "Marked by you", draft_id=did)
+                st.rerun()
             return
         if draft.get("last_error"):
             st.error(draft["last_error"])
+
+        if status == "bounced":
+            address = st.text_input("Another address for this person", key=f"address_{did}",
+                                    help="Look on their lab page or a recent paper.")
+            if st.button("Write a draft to this address", key=f"redraft_{did}", disabled=not address):
+                from sending import redraft_to_new_address
+                new_id, message = redraft_to_new_address(did, address)
+                st.success(message) if new_id else st.error(message)
+            return
 
         columns = st.columns(4)
         if status == "draft":

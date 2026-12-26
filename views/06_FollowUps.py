@@ -5,6 +5,7 @@ import streamlit as st
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
+import email_sender
 from components import DRAFT_LABELS, render_draft
 from database import get_email_drafts, init_db
 from followup_config import get_followup_config, update_followup_config
@@ -50,7 +51,9 @@ with tab_dashboard:
     if st.button("Check for replies"):
         with st.spinner("Checking your inbox..."):
             found, complete = check_inbox()
-        if complete:
+        if email_sender.sign_in_expired():
+            st.error(email_sender.SIGN_IN_AGAIN)
+        elif complete:
             st.success(f"{len(found)} new replies")
         else:
             st.warning("Your inbox could not be fully checked. With Outlook, or before Gmail is connected, "

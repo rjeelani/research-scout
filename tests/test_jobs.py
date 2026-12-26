@@ -31,7 +31,7 @@ def test_failed_search_is_not_called_finished():
 
 def test_only_the_professors_we_know_are_linked_to_papers(make_pi):
     from scraper.pubmed import _known_leads
-    people = {"smith": [(1, "jane")], "lee": [(2, "dan"), (3, "daniel")]}
+    people = {"smith": [(1, "Jane Smith")], "lee": [(2, "Dan Lee"), (3, "Daniel Lee")]}
     places = {"Jane Smith": "University of Toronto", "Dan Lee": "Toronto", "Mid Author": "Toronto"}
     paper = {"authors": ["Jane Smith", "Mid Author", "Dan Lee"], "affiliations": places}
     assert _known_leads(paper, people) == {1}
