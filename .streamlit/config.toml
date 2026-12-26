@@ -1,0 +1,9 @@
+[theme]
+primaryColor = "#1F5FA8"
+baseRadius = "0.5rem"
+
+[browser]
+gatherUsageStats = false
+
+[client]
+toolbarMode = "minimal"

@@ -1,131 +1,163 @@
+import zlib
+
 import streamlit as st
-from database import get_pipeline_summary
 
-STATUS_COLORS = {
-    "pending": "#f0ad4e",
-    "approved": "#5bc0de",
-    "rejected": "#d9534f",
-    "contacted": "#5cb85c",
-}
 
-LAB_STATUS_COLORS = {
-    "accepting": "#5cb85c",
-    "unknown": "#f0ad4e",
-    "full": "#d9534f",
-    "none": "#999",
-}
-
-LAB_STATUS_ICONS = {
-    "accepting": "🟢",
-    "unknown": "🟡",
-    "full": "🔴",
-    "none": "⚪",
-}
-
-SOURCE_LABELS = {
-    "department": "📋 Dept Page",
-    "usra": "🎓 USRA List",
-    "hospital": "🏥 Hospital",
-}
+DRAFT_LABELS = {"draft": "Waiting for you", "needs_review": "Check whether sent", "failed": "Failed", "sent": "Sent"}
 
 EMAIL_VERIFIED_LABELS = {
-    "exact": "✅ Exact match",
-    "initials": "✅ Initials match",
-    "partial": "⚠️ Partial match",
-    "unverified": "❓ Not verified",
-}
-
-FOLLOWUP_STATUS_COLORS = {
-    "due": "#d9534f",
-    "scheduled": "#f0ad4e",
-    "replied": "#5cb85c",
-    "done": "#5bc0de",
-    "none": "#999",
+    "exact": "matches their name",
+    "initials": "matches their initials",
+    "partial": "partly matches their name",
+    "unverified": "not verified",
 }
 
 FOLLOWUP_STATUS_LABELS = {
-    "due": "🔴 Follow-up due",
-    "scheduled": "⏰ Scheduled",
-    "replied": "💬 Replied",
-    "done": "✅ Follow-ups done",
+    "due": "Due now",
+    "scheduled": "Scheduled",
+    "replied": "Replied",
+    "done": "Finished",
     "none": "",
 }
 
-def status_badge(status):
-    color = STATUS_COLORS.get(status, "#999")
-    return f'<span style="background:{color};color:white;padding:2px 8px;border-radius:10px;font-size:0.8em">{status}</span>'
+def fit_label(score):
+    """The stored score, in words. It ranks people for you; it says nothing about how good they are."""
+    score = score or 0
+    return "Strong fit" if score >= 50 else "Good fit" if score >= 28 else "Some overlap" if score >= 15 else "Little overlap"
 
-def lab_status_badge(status):
-    icon = LAB_STATUS_ICONS.get(status, "❓")
-    label = status.capitalize() if status else "Unknown"
-    return f'{icon} Lab: {label}'
 
-def source_badge(source):
-    return SOURCE_LABELS.get(source, f"📄 {source}")
+def paper_link(paper):
+    pmid = str(paper.get("pmid") or "")
+    return f"https://pubmed.ncbi.nlm.nih.gov/{pmid}/" if pmid.isdigit() else ""
 
-def email_verified_badge(status):
-    return EMAIL_VERIFIED_LABELS.get(status, "❓ Not verified")
 
-def followup_status_badge(status):
-    label = FOLLOWUP_STATUS_LABELS.get(status, "")
-    if not label:
-        return ""
-    color = FOLLOWUP_STATUS_COLORS.get(status, "#999")
-    return f'<span style="color:{color};font-size:0.9em;font-weight:600">{label}</span>'
+def render_pi_card(inv, interests=()):
+    from database import get_publications
+    from email_generator import _select_best_paper, paper_is_about
+    from research_terms import about
 
-def render_pi_card(inv, key_prefix=""):
-    status = inv.get("status", "pending") or "pending"
-    score = inv.get("score", 0) or 0
-    lab_status = inv.get("lab_status", "unknown") or "unknown"
-    source = inv.get("source", "department") or "department"
-
-    col1, col2 = st.columns([3, 1])
-    with col1:
-        st.markdown(f"### {inv['name']}")
-        if inv.get("title"):
-            st.markdown(f"_{inv['title']}_")
-        st.markdown(f"**{inv.get('institution_name', '')}** — {inv.get('department', '')}")
-    if inv.get("email"):
-        verified = inv.get("email_verified", "")
-        badge = email_verified_badge(verified)
-        st.markdown(f"✉️ `{inv['email']}` {badge}")
-
-    with col2:
-        st.markdown(f"**Score:** {score}/100")
-        st.markdown(status_badge(status), unsafe_allow_html=True)
-        st.markdown(f"**{lab_status_badge(lab_status)}**")
-        st.markdown(f"**{source_badge(source)}**")
-
-    if inv.get("keywords"):
-        st.markdown(f"**Keywords:** {inv['keywords']}")
-
-    if inv.get("research_summary"):
-        with st.expander("Research Summary"):
-            st.write(inv["research_summary"])
-
-    if inv.get("lab_url"):
-        st.markdown(f"[Lab Website]({inv['lab_url']})")
-
-    if inv.get("profile_url"):
-        st.markdown(f"[Profile Page]({inv['profile_url']})")
-
+    papers = get_publications(inv["id"])
+    left, right = st.columns([4, 1])
+    left.markdown(f"**{inv['name']}**  \n" + ", ".join(
+        x for x in (inv.get("title"), inv.get("department"), inv.get("institution_name")) if x))
+    right.markdown(f"**{fit_label(inv.get('score'))}**")
+    reasons = []
+    for topic in interests:
+        count = sum(1 for p in papers if paper_is_about(topic, p))
+        if count:
+            reasons.append(f"{topic} ({count} paper{'s' if count > 1 else ''})")
+        elif about(topic, inv.get("keywords"), inv.get("research_summary")):
+            reasons.append(f"{topic} (profile)")
+    if reasons:
+        st.markdown(f"Matches your interests: {', '.join(reasons)}")
+    paper = _select_best_paper(papers, interests, inv["name"])
+    if paper:
+        link = paper_link(paper)
+        title = paper["title"].strip().rstrip(".").replace("[", "(").replace("]", ")")
+        st.markdown(f"Recent paper: {f'[{title}]({link})' if link else title} ({paper.get('year') or 'year unknown'})")
+    details = [f"{inv['email']} ({EMAIL_VERIFIED_LABELS.get(inv.get('email_verified'), 'not verified').lower()})"
+               if inv.get("email") else "No email address found"]
     if inv.get("lab_status") == "accepting":
-        st.success("✅ This PI is confirmed to take undergraduate researchers")
-    elif inv.get("source") == "usra":
-        st.success("✅ Confirmed NSERC USRA supervisor")
+        details.append(":green[Website mentions openings for students]")
+    elif inv.get("lab_status") == "full":
+        details.append(":red[Website says the lab is full]")
+    if inv.get("source") == "usra":
+        details.append("On the NSERC USRA supervisor list")
+    details += [f"[{label}]({inv[key]})" for label, key in (("Profile", "profile_url"), ("Lab site", "lab_url")) if inv.get(key)]
+    st.caption(" · ".join(details))
 
-    st.markdown("---")
 
 def render_program_card(program):
-    st.markdown(f"### {program['program_name']}")
-    st.markdown(f"**{program['hospital_name']}**")
-    if program.get("coordinator_name"):
-        st.markdown(f"**Contact:** {program['coordinator_name']}")
-    if program.get("coordinator_email"):
-        st.markdown(f"**Email:** `{program['coordinator_email']}`")
+    st.markdown(f"**{program['program_name']}**  \n{program['hospital_name']}")
+    details = [x for x in (program.get("coordinator_name"), program.get("coordinator_email")) if x]
     if program.get("program_url"):
-        st.markdown(f"[Program Page]({program['program_url']})")
-    st.markdown("---")
+        details.append(f"[Program page]({program['program_url']})")
+    st.caption(" · ".join(details))
 
-def get_status_counts():
-    return get_pipeline_summary()
+
+def _about_the_work(draft):
+    """The paper behind a draft, so the student can read it and add a sentence of their own."""
+    from database import get_latest_student_profile, get_publications
+    from email_generator import _interest_topics, _select_best_paper
+    papers = get_publications(draft["recipient_id"])
+    # The one the email names, even if a newer search would now pick another.
+    paper = next((p for p in papers if p.get("title") and
+                  p["title"].strip().rstrip(".").replace('"', "'") in draft["draft_text"]), None) or \
+        _select_best_paper(papers, _interest_topics(get_latest_student_profile()), draft["recipient_name"])
+    if not paper:
+        st.caption("No paper found for this person, so the draft is general. Read their website and add something specific.")
+        return
+    with st.popover("Read about the paper"):
+        st.markdown(f"**{paper['title']}**")
+        st.write(paper.get("abstract") or "No abstract available.")
+        if paper_link(paper):
+            st.markdown(f"[Open on PubMed]({paper_link(paper)})")
+    st.caption("Read the abstract, then add a sentence about what interests you. It makes the biggest difference.")
+
+
+def render_draft(draft, blocked=""):
+    """One draft with every action allowed in its current state."""
+    from database import discard_draft, edit_draft, resolve_needs_review, retry_draft
+    from sending import needs_individual_review, recipient_block, record_manual_send, send_draft
+
+    did, status = draft["id"], draft["status"]
+    number = f"Follow-up {draft['followup_number']}: " if draft["followup_number"] else ""
+    caution = needs_individual_review(draft) if status == "draft" else ""
+    with st.expander(f"{'⚠️ ' if caution else ''}{number}{draft['recipient_name']} ({draft['recipient_email']})"):
+        note = st.session_state.pop(f"note_{did}", None)
+        if note:
+            st.warning(note)
+        if caution:
+            st.warning(caution)
+        editable = status == "draft"
+        # New text gets a new widget key, so a rewritten draft never shows (or sends) the old words.
+        version = zlib.crc32(f"{draft['subject']}|{draft['draft_text']}".encode())
+        subject = st.text_input("Subject", draft["subject"] or "", key=f"subject_{did}_{version}", disabled=not editable)
+        body = st.text_area("Email", draft["draft_text"], height=280, key=f"body_{did}_{version}", disabled=not editable)
+
+        if not draft["followup_number"] and draft.get("recipient_id"):
+            _about_the_work(draft)
+        if status == "sent":
+            st.caption(f"Sent {draft.get('sent_date') or ''}")
+            return
+        if draft.get("last_error"):
+            st.error(draft["last_error"])
+
+        columns = st.columns(4)
+        if status == "draft":
+            problem = recipient_block(draft)
+            if problem:
+                st.info(problem)
+            if columns[0].button("Send", key=f"send_{did}", type="primary", disabled=bool(blocked or problem)):
+                if (subject, body) != (draft["subject"], draft["draft_text"]):
+                    edit_draft(did, subject, body)
+                with st.spinner("Sending..."):
+                    outcome = send_draft(did)
+                st.toast(outcome.message)
+                if not outcome.ok:
+                    st.session_state[f"note_{did}"] = outcome.message
+                st.rerun()
+            if columns[1].button("Save changes", key=f"save_{did}"):
+                edit_draft(did, subject, body)
+                st.rerun()
+        elif status == "failed":
+            if columns[0].button("Try again", key=f"retry_{did}"):
+                retry_draft(did)
+                st.rerun()
+        elif status == "needs_review":
+            st.warning("The connection dropped while sending. Look in your Sent folder, then choose:")
+            if columns[0].button("It was not sent", key=f"resolve_{did}"):
+                resolve_needs_review(did)
+                st.rerun()
+        if columns[2].button("I sent it myself" if status != "needs_review" else "It was sent", key=f"manual_{did}"):
+            record_manual_send(did)
+            st.rerun()
+        if status != "needs_review" and columns[3].button("Discard", key=f"discard_{did}"):
+            discard_draft(did)
+            st.rerun()
+        if status == "draft" and st.button("Save as an email file (.eml)", key=f"eml_{did}"):
+            from config import get_attachments
+            from outlook_send import EML_DIR, save_email
+            ok, message = save_email(draft["recipient_name"], draft["recipient_email"], subject, body,
+                                     [] if draft["followup_number"] else get_attachments())
+            st.info(f"{message} in {EML_DIR}. This did not send it.") if ok else st.error(message)

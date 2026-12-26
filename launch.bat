@@ -1,4 +1,6 @@
 @echo off
 cd /d "%~dp0"
-start "" python -m streamlit run app.py
+set PY=python
+if exist ".venv\Scripts\python.exe" set PY=.venv\Scripts\python.exe
+"%PY%" -m streamlit run app.py
 pause

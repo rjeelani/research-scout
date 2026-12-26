@@ -1,73 +1,45 @@
-import streamlit as st
-import sys
+"""Entry point: page setup and navigation. Each page also runs on its own."""
 import os
+import sys
+
+import streamlit as st
+
 sys.path.insert(0, os.path.dirname(__file__))
 
+import config
 from database import init_db
-from config import CONTACT_NAME, STUDENT_PROGRAM, STUDENT_MAJOR
 
-st.set_page_config(
-    page_title="ResearchScout — Research Opportunity Pipeline",
-    page_icon="🔬",
-    layout="wide",
-    initial_sidebar_state="expanded",
-)
-
+st.set_page_config(page_title="ResearchScout", page_icon=":material/biotech:", layout="wide")
 init_db()
+if config.DEMO:
+    from demo import seed
+    seed()
 
-st.sidebar.title("🔬 ResearchScout")
-st.sidebar.markdown("PI discovery & cold email pipeline")
-st.sidebar.markdown("---")
-st.sidebar.markdown(f"**{CONTACT_NAME}**")
-st.sidebar.markdown(f"{STUDENT_PROGRAM or 'Undergraduate'} — {STUDENT_MAJOR or 'Open to research opportunities'}")
-st.sidebar.markdown("---")
-
-st.sidebar.markdown(
-    """
-### Navigation
-Use the sidebar pages to:
-1. **🔍 Discover** — Scrape faculty directories
-2. **⭐ Review** — Approve/reject PIs
-3. **📧 Generate** — Create email drafts
-4. **📊 Tracker** — View full pipeline
-5. **📥 Import** — Import Outlook sent emails
-6. **🔄 Follow-Ups** — Manage follow-up emails
-7. **📈 Analytics** — Performance metrics & A/B tests
-    """
-)
-
-st.sidebar.markdown("---")
-st.sidebar.caption("v1.0 — ResearchScout pipeline")
-
-st.title("🔬 ResearchScout")
-st.markdown(
-    """
-Welcome to **ResearchScout** — your automated research opportunity finder.
-
-This tool discovers Principal Investigators (PIs) across UofT campuses and
-affiliated hospitals, scores them by relevance to your research background,
-and generates personalized cold email drafts.
-
-### Quick Start
-1. **Discover** → Run scrapers to find PIs
-2. **Review** → Approve/reject/mark contacted
-3. **Generate** → Create email drafts (template or Ollama-powered)
-4. **Tracker** → Monitor your full pipeline
-5. **Import** → Upload Outlook CSV to mark already-emailed PIs
-
-### Target Institutions
-| Campus/Hospital | Focus |
-|---|---|
-| UTSC | Bio, CMS, Psychology |
-| UTM | Bio, Math/CS, Psychology |
-| UofT St. George | CSB, MolGen, EEB, Stats, Math, CS, DLS, IBBME |
-| UHN | Cancer, Neuro, AI in Medicine |
-| SickKids | Genomics, Single-cell, Bioinformatics |
-| Sunnybrook | Medical Imaging, Neuro |
-| Lunenfeld-Tanenbaum | Genomics, Systems Biology |
-| CAMH | Neuroimaging, Computational Psychiatry |
-| Baycrest | Neuroimaging, Aging |
-| St. Michael's | Clinical Trials, Epidemiology |
-| Holland Bloorview | Neurodevelopmental Data Science |
-    """
-)
+page = st.navigation({
+    "": [st.Page("home.py", title="Home", icon=":material/home:", default=True)],
+    "Set up": [
+        st.Page("views/08_Settings.py", title="Settings", icon=":material/settings:"),
+        st.Page("views/00_Profile.py", title="Profile", icon=":material/badge:"),
+        st.Page("views/01_Discover.py", title="Discover", icon=":material/travel_explore:"),
+        st.Page("views/05_Import.py", title="Already emailed", icon=":material/mark_email_read:"),
+    ],
+    "Reach out": [
+        st.Page("views/02_Review.py", title="Browse people", icon=":material/groups:"),
+        st.Page("views/03_Generate.py", title="Emails", icon=":material/edit_note:"),
+        st.Page("views/06_FollowUps.py", title="Follow-ups", icon=":material/schedule_send:"),
+    ],
+    "Records": [
+        st.Page("views/04_Tracker.py", title="Tracker", icon=":material/table:"),
+        st.Page("views/07_Analytics.py", title="Results", icon=":material/bar_chart:"),
+    ],
+})
+with st.sidebar:
+    if config.DEMO:
+        st.caption(":material/theater_comedy: Demo. Everyone here is made up, and nothing can be sent.")
+    elif config.DRY_RUN:
+        st.caption(":material/lock: Practice mode. No email can be sent.")
+    elif config.TEST_MODE:
+        st.caption(":material/science: Test mode. Every email goes to you.")
+    else:
+        st.caption(":material/send: Sending is on.")
+page.run()
