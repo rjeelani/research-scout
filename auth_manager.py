@@ -1,11 +1,12 @@
 """Is the configured email account ready to send?"""
 import logging
 import os
+import config
 from datetime import datetime
 
 logger = logging.getLogger(__name__)
 
-FLAGS_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "flags")
+FLAGS_DIR = os.path.join(config.DATA_DIR, "flags")
 REAUTH_FLAG = os.path.join(FLAGS_DIR, "reauth_needed.txt")
 
 

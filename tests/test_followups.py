@@ -20,16 +20,6 @@ def _create_investigator(conn):
     return inv_id
 
 
-def test_schedule_initial_followup(mock_db):
-    from followup_scheduler import schedule_initial_followup, get_due_followups
-    from datetime import date, timedelta
-    inv_id = _create_investigator(mock_db)
-    past = (date.today() - timedelta(days=10)).isoformat()
-    schedule_initial_followup(inv_id, past)
-    due = get_due_followups()
-    assert len(due) >= 1
-
-
 def test_get_due_followups(mock_db):
     from followup_scheduler import get_due_followups
     due = get_due_followups()

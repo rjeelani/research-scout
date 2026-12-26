@@ -36,3 +36,17 @@ def test_demo_data_cannot_be_added_to_a_real_database():
     import demo
     with pytest.raises(RuntimeError):
         demo.seed()
+
+
+def test_no_module_points_at_real_data_in_the_demo():
+    code = """
+import glob, importlib, os, config
+real = os.path.join(config.BASE_DIR, 'data')
+names = [os.path.splitext(f)[0] for f in glob.glob('*.py')] + ['scraper.' + os.path.splitext(os.path.basename(f))[0] for f in glob.glob('scraper/[a-z]*.py')]
+for name in names:
+    if name in ('app', 'home', 'run', 'demo'):
+        continue
+    for key, value in vars(importlib.import_module(name)).items():
+        assert not (isinstance(value, str) and (value == real or value.startswith(real + os.sep))), (name, key, value)
+"""
+    subprocess.run([sys.executable, "-c", code], cwd=ROOT, env={**os.environ, "RESEARCHSCOUT_DEMO": "1"}, check=True, timeout=60)

@@ -74,21 +74,6 @@ def test_insert_email_draft(mock_db):
     assert len(drafts) >= 1
 
 
-def test_update_email_draft_status(mock_db):
-    from database import insert_email_draft, update_email_draft, get_email_drafts
-    draft_id = insert_email_draft({
-        "recipient_type": "investigator",
-        "recipient_name": "Dr. X",
-        "recipient_email": "x@utoronto.ca",
-        "subject": "Hello",
-        "draft_text": "Body",
-        "status": "draft",
-    })
-    update_email_draft(draft_id, "sent")
-    drafts = get_email_drafts(status="sent")
-    assert any(d["id"] == draft_id for d in drafts)
-
-
 def test_insert_student_profile(mock_db):
     from database import insert_student_profile, get_student_profile
     profile_id = insert_student_profile({

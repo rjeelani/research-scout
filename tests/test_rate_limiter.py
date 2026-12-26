@@ -6,12 +6,6 @@ def test_check_rate_limit_returns_tuple(mock_db):
     assert isinstance(ok, bool)
     assert isinstance(msg, str)
 
-def test_check_followup_limit_returns_tuple(mock_db):
-    from rate_limiter import check_followup_limit
-    ok, msg = check_followup_limit(1)
-    assert isinstance(ok, bool)
-    assert isinstance(msg, str)
-
 def test_daily_send_count_starts_zero(mock_db):
     from rate_limiter import get_daily_send_count
     count = get_daily_send_count()
@@ -21,11 +15,6 @@ def test_hourly_send_count_starts_zero(mock_db):
     from rate_limiter import get_hourly_send_count
     count = get_hourly_send_count()
     assert count == 0
-
-def test_bounce_rate_zero(mock_db):
-    from rate_limiter import get_bounce_rate
-    rate = get_bounce_rate()
-    assert rate == 0.0
 
 def test_logged_send_counts_today(mock_db):
     """Regression: log_email_event stores a full ISO timestamp so today's
@@ -63,3 +52,14 @@ def _seed_investigator(mock_db):
     inv_id = cursor.lastrowid
     mock_db.commit()
     return inv_id
+
+
+def test_sending_pauses_after_too_many_bounces(make_pi):
+    from database import log_email_event
+    from rate_limiter import check_rate_limit
+    pi = make_pi()
+    log_email_event(pi["id"], "sent")
+    for _ in range(3):
+        log_email_event(pi["id"], "bounced")
+    ok, message = check_rate_limit()
+    assert not ok and "Bounce rate" in message

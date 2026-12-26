@@ -96,11 +96,6 @@ def is_available():
     return _creds is not None and _creds.valid
 
 
-def get_account_email():
-    import config
-    return config.SENDER_EMAIL
-
-
 def setup_oauth():
     creds_path, token_path = _get_paths()
     if not os.path.exists(creds_path):

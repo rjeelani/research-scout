@@ -70,16 +70,6 @@ class TestIsAvailable:
             assert gmail_sender.is_available() is True
 
 
-class TestGetAccountEmail:
-    def test_returns_sender_email(self, monkeypatch):
-        import gmail_sender
-        import config
-        monkeypatch.setattr(config, "SENDER_EMAIL", "student@example.com")
-        email = gmail_sender.get_account_email()
-        assert isinstance(email, str)
-        assert "@" in email
-
-
 class TestDeliver:
     def _service(self, monkeypatch, outcome):
         import gmail_sender

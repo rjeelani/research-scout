@@ -21,12 +21,6 @@ def test_log_sent(mock_db):
     log_sent(inv_id, "A", {"subject": "Test"})
 
 
-def test_log_replied(mock_db):
-    from learning_loop import log_replied
-    inv_id = _create_investigator(mock_db)
-    log_replied(inv_id, {"subject": "Re: Test"})
-
-
 def test_get_send_stats_returns_dict(mock_db):
     from learning_loop import get_send_stats
     stats = get_send_stats()

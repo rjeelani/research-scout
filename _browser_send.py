@@ -1,4 +1,5 @@
 import os
+import config
 import sys
 import time
 import json
@@ -13,9 +14,9 @@ from delivery import Delivery, UncertainSend
 logger = logging.getLogger(__name__)
 
 OWA_URL = "https://outlook.office365.com/mail/"
-PROFILE_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "chrome_profile")
-HEADLESS_PROFILE = os.path.join(os.environ.get("TEMP", os.path.join(os.path.dirname(os.path.abspath(__file__)), "data")), "research_scout_headless")
-DEBUG_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "debug")
+PROFILE_DIR = os.path.join(config.DATA_DIR, "chrome_profile")
+HEADLESS_PROFILE = os.path.join(os.environ.get("TEMP", config.DATA_DIR), "research_scout_headless")
+DEBUG_DIR = os.path.join(config.DATA_DIR, "debug")
 
 _cached_driver = None
 _driver_lock = threading.Lock()
@@ -159,7 +160,7 @@ def _get_driver(headless=False):
     from selenium.webdriver.chrome.service import Service
     from selenium.webdriver.chrome.options import Options
 
-    cache_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", ".chromedriver_path")
+    cache_path = os.path.join(config.DATA_DIR, ".chromedriver_path")
     cd_path = None
     if os.path.isfile(cache_path):
         try:
@@ -504,39 +505,6 @@ def _compose_and_send(driver, recipient, subject, body, attachments=None):
         _screenshot(driver, "compose_still_open")
         _discard_compose(driver)
         raise UncertainSend("Send was clicked but the compose window stayed open")
-
-
-def check_login():
-    try:
-        driver = _get_or_create_driver(headless=True)
-        driver.get(OWA_URL)
-        time.sleep(3)
-        logged_in = _is_logged_in(driver)
-        if not logged_in:
-            close_session()
-        return logged_in, "OK" if logged_in else "Not logged in"
-    except Exception as e:
-        close_session()
-        return False, str(e)
-
-
-def get_account_email():
-    try:
-        driver = _get_or_create_driver(headless=True)
-        driver.get(OWA_URL)
-        time.sleep(3)
-        account = ""
-        if _is_logged_in(driver):
-            try:
-                from selenium.webdriver.common.by import By
-                el = driver.find_element(By.CSS_SELECTOR, '[data-automationid="masthead-account-button"]')
-                account = el.get_attribute("aria-label") or el.text or ""
-            except Exception:
-                pass
-        return True, account.strip() if account else "Connected"
-    except Exception as e:
-        close_session()
-        return False, str(e)
 
 
 def deliver(recipient, subject, body, attachments=None):

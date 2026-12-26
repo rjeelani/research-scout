@@ -1,4 +1,4 @@
-from datetime import date, datetime, timedelta
+from datetime import date, datetime
 from database import get_connection
 
 
@@ -8,22 +8,6 @@ def _as_date(value):
     if isinstance(value, date):
         return value
     return date.fromisoformat(value)
-
-
-def schedule_initial_followup(investigator_id, date_sent, interval_days=7, max_followups=2):
-    next_date = (_as_date(date_sent) + timedelta(days=interval_days)).isoformat()
-    conn = get_connection()
-    cursor = conn.cursor()
-    cursor.execute("""
-        INSERT INTO pipeline_status (investigator_id, status, followup_count, next_followup_date, replied)
-        VALUES (?, 'contacted', 0, ?, 0)
-        ON CONFLICT(investigator_id) DO UPDATE SET
-            followup_count = 0,
-            next_followup_date = excluded.next_followup_date,
-            replied = 0
-    """, (investigator_id, next_date))
-    conn.commit()
-    conn.close()
 
 
 def get_due_followups():

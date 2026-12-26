@@ -268,7 +268,8 @@ def get_status():
         f"Conversion rate:  {status['conversion_rate']}%",
     ]
 
-    state_path = os.path.join(os.path.dirname(__file__), "data", "automation_state.json")
+    import config
+    state_path = os.path.join(config.DATA_DIR, "automation_state.json")
     state = _load_state(state_path)
     if state.get("last_cycle"):
         lines.extend([

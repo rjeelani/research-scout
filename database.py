@@ -792,26 +792,6 @@ def mark_contacted_by_email(email, notes=None):
         conn.close()
 
 
-def update_email_draft(draft_id, status=None, sent_date=None):
-    conn = get_connection()
-    cursor = conn.cursor()
-    fields = []
-    params = []
-    if status:
-        fields.append("status = ?")
-        params.append(status)
-    if sent_date:
-        fields.append("sent_date = ?")
-        params.append(sent_date)
-    if not fields:
-        conn.close()
-        return
-    params.append(draft_id)
-    cursor.execute(f"UPDATE email_drafts SET {', '.join(fields)} WHERE id = ?", params)
-    conn.commit()
-    conn.close()
-
-
 def count_email_drafts(status=None):
     conn = get_connection()
     cursor = conn.cursor()

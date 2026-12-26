@@ -9,15 +9,14 @@ MAX_BOUNCE_RATE = 0.05
 PAUSE_ON_BOUNCE_THRESHOLD = 3
 
 
-def _get_limits() -> Tuple[int, int, int]:
+def _get_limits() -> Tuple[int, int]:
     """Get current rate limits from config.
 
     Returns:
-        Tuple of (max_emails_per_day, max_emails_per_hour, max_followups_per_pi).
+        Tuple of (max_emails_per_day, max_emails_per_hour).
     """
     import config
-    from followup_config import get_followup_config
-    return config.MAX_EMAILS_PER_DAY, config.MAX_EMAILS_PER_HOUR, get_followup_config()["max_followups"]
+    return config.MAX_EMAILS_PER_DAY, config.MAX_EMAILS_PER_HOUR
 
 
 def check_rate_limit() -> Tuple[bool, str]:
@@ -28,7 +27,7 @@ def check_rate_limit() -> Tuple[bool, str]:
     Returns:
         Tuple of (is_allowed, status_message).
     """
-    MAX_EMAILS_PER_DAY, MAX_EMAILS_PER_HOUR, _ = _get_limits()
+    MAX_EMAILS_PER_DAY, MAX_EMAILS_PER_HOUR = _get_limits()
     conn = get_connection()
     cursor = conn.cursor()
     try:
@@ -78,40 +77,6 @@ def check_rate_limit() -> Tuple[bool, str]:
         conn.close()
 
 
-def check_followup_limit(investigator_id: int) -> Tuple[bool, str]:
-    """Check if we've hit the max follow-up limit for a given PI.
-
-    Args:
-        investigator_id: The investigator's database ID.
-
-    Returns:
-        Tuple of (is_allowed, status_message).
-    """
-    _, _, MAX_FOLLOWUPS_PER_PI = _get_limits()
-    conn = get_connection()
-    cursor = conn.cursor()
-    try:
-        cursor.execute("""
-            SELECT followup_count FROM pipeline_status
-            WHERE investigator_id = ?
-        """, (investigator_id,))
-        row = cursor.fetchone()
-
-        if not row:
-            return True, "No pipeline record"
-
-        count = row["followup_count"] or 0
-        if count >= MAX_FOLLOWUPS_PER_PI:
-            return False, f"Max follow-ups reached ({count}/{MAX_FOLLOWUPS_PER_PI})"
-
-        return True, f"OK ({count}/{MAX_FOLLOWUPS_PER_PI})"
-    except Exception as e:
-        logger.error(f"Follow-up limit check failed for {investigator_id}: {e}")
-        return False, f"Check failed: {e}"
-    finally:
-        conn.close()
-
-
 def get_daily_send_count() -> int:
     """Get the number of emails sent today."""
     conn = get_connection()
@@ -144,35 +109,5 @@ def get_hourly_send_count() -> int:
     except Exception as e:
         logger.error(f"Failed to get hourly send count: {e}")
         return 0
-    finally:
-        conn.close()
-
-
-def get_bounce_rate(days: int = 7) -> float:
-    """Get the bounce rate over the given period.
-
-    Args:
-        days: Number of days to look back.
-
-    Returns:
-        Bounce rate as a float (0.0 to 1.0).
-    """
-    conn = get_connection()
-    cursor = conn.cursor()
-    try:
-        since = (datetime.now() - timedelta(days=days)).isoformat()
-        cursor.execute("""
-            SELECT SUM(CASE WHEN event_type = 'sent' THEN 1 ELSE 0 END) as total,
-                   SUM(CASE WHEN event_type = 'bounced' THEN 1 ELSE 0 END) as bounces
-            FROM email_events
-            WHERE event_date >= ?
-        """, (since,))
-        row = cursor.fetchone()
-        total = row["total"] or 0
-        bounces = row["bounces"] or 0
-        return bounces / total if total > 0 else 0
-    except Exception as e:
-        logger.error(f"Failed to get bounce rate: {e}")
-        return 0.0
     finally:
         conn.close()

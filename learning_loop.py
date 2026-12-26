@@ -8,10 +8,6 @@ def log_sent(investigator_id, email_variant=None, metadata=None):
     log_email_event(investigator_id, "sent", email_variant=email_variant, metadata=metadata)
 
 
-def log_replied(investigator_id, metadata=None):
-    log_email_event(investigator_id, "replied", metadata=metadata)
-
-
 def get_send_stats():
     conn = get_connection()
     cursor = conn.cursor()

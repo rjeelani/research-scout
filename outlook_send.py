@@ -11,7 +11,7 @@ import config
 
 logger = logging.getLogger(__name__)
 
-EML_DIR = os.path.join(os.path.dirname(__file__), "data", "emails_to_send")
+EML_DIR = os.path.join(config.DATA_DIR, "emails_to_send")
 
 
 def _ensure_dir():
