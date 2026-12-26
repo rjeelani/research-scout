@@ -1,7 +1,8 @@
 import os
-import json
 import logging
 import base64
+import html
+from email.utils import formataddr, parseaddr
 from email.mime.text import MIMEText
 from email.mime.multipart import MIMEMultipart
 from email.mime.base import MIMEBase
@@ -11,6 +12,9 @@ from google.auth.transport.requests import Request
 from google.oauth2.credentials import Credentials
 from google_auth_oauthlib.flow import InstalledAppFlow
 from googleapiclient.discovery import build
+from googleapiclient.errors import HttpError
+
+from delivery import Delivery, UncertainSend
 
 logger = logging.getLogger(__name__)
 
@@ -24,10 +28,8 @@ _service = None
 
 
 def _get_paths():
-    from config import _config, DATA_DIR
-    creds_path = _config.get("gmail_credentials_path", os.path.join(DATA_DIR, "gmail_credentials.json"))
-    token_path = _config.get("gmail_token_path", os.path.join(DATA_DIR, "gmail_token.json"))
-    return creds_path, token_path
+    import config
+    return config.GMAIL_CREDENTIALS_PATH, config.GMAIL_TOKEN_PATH
 
 
 def _load_token():
@@ -44,6 +46,7 @@ def _load_token():
 def _save_token():
     _, token_path = _get_paths()
     if _creds and _creds.token:
+        os.makedirs(os.path.dirname(token_path), exist_ok=True)
         with open(token_path, "w") as f:
             f.write(_creds.to_json())
         logger.info(f"Gmail token saved to {token_path}")
@@ -94,8 +97,8 @@ def is_available():
 
 
 def get_account_email():
-    from config import _config
-    return _config.get("sender_email", "")
+    import config
+    return config.SENDER_EMAIL
 
 
 def setup_oauth():
@@ -111,108 +114,105 @@ def setup_oauth():
     return True, "Gmail OAuth setup complete"
 
 
-def send_email(to, subject, body, attachments=None):
-    service = _get_service()
-    if not service:
-        return False, "Gmail service not available (run --setup-gmail first)"
-
-    from config import _config, CONTACT_NAME
-    sender_email = _config.get("sender_email", "")
-
+def _build_message(to, subject, body, attachments=None, reply_to_id=None):
+    import config
     msg = MIMEMultipart()
-    msg["to"] = to
-    msg["from"] = f"{CONTACT_NAME} <{sender_email}>"
-    msg["subject"] = subject
+    msg["To"] = to
+    if config.SENDER_EMAIL:
+        msg["From"] = formataddr((config.CONTACT_NAME, config.SENDER_EMAIL))
+    msg["Subject"] = " ".join(subject.split())
+    if reply_to_id:
+        msg["In-Reply-To"] = reply_to_id
+        msg["References"] = reply_to_id
     msg.attach(MIMEText(body, "plain", "utf-8"))
-
     for filepath in (attachments or []):
-        if os.path.isfile(filepath):
-            with open(filepath, "rb") as f:
-                file_data = f.read()
-            mime_type = "application/octet-stream"
-            if filepath.lower().endswith(".pdf"):
-                mime_type = "application/pdf"
-            part = MIMEBase("application", "octet-stream")
-            part.set_payload(file_data)
-            encoders.encode_base64(part)
-            part.add_header("Content-Disposition", f'attachment; filename="{os.path.basename(filepath)}"')
-            msg.attach(part)
+        with open(filepath, "rb") as f:
+            data = f.read()
+        part = MIMEBase("application", "pdf" if filepath.lower().endswith(".pdf") else "octet-stream")
+        part.set_payload(data)
+        encoders.encode_base64(part)
+        part.add_header("Content-Disposition", "attachment", filename=os.path.basename(filepath))
+        msg.attach(part)
+    return base64.urlsafe_b64encode(msg.as_bytes()).decode("ascii")
 
-    raw = base64.urlsafe_b64encode(msg.as_bytes()).decode("ascii")
 
+def _thread_message_id(service, thread_id):
+    """The Message-ID header of the first email in a thread, so a follow-up lands under it."""
     try:
-        result = service.users().messages().send(
-            userId="me",
-            body={"raw": raw},
-        ).execute()
-        msg_id = result.get("id", "")
-        logger.info(f"Gmail sent to {to}: message_id={msg_id}")
-        return True, f"Sent (id={msg_id})"
+        thread = service.users().threads().get(
+            userId="me", id=thread_id, format="metadata", metadataHeaders=["Message-ID"]).execute()
+        for header in thread["messages"][0]["payload"]["headers"]:
+            if header["name"].lower() == "message-id":
+                return header["value"]
     except Exception as e:
-        logger.error(f"Gmail send failed to {to}: {e}")
-        return False, str(e)
+        logger.debug("Could not read thread %s: %s", thread_id, e)
+    return None
 
 
-def get_unread_messages(max_results=20):
+def deliver(to, subject, body, attachments=None, thread_id=None):
+    """Send one email. Raises UncertainSend when Gmail may have accepted it."""
+    service = _get_service()
+    if not service:
+        return Delivery("failed", "Gmail is not connected. Run: python run.py --setup-gmail")
+    payload = {}
+    reply_to_id = _thread_message_id(service, thread_id) if thread_id else None
+    if reply_to_id:
+        payload["threadId"] = thread_id
+    payload["raw"] = _build_message(to, subject, body, attachments, reply_to_id)
+    try:
+        result = service.users().messages().send(userId="me", body=payload).execute()
+    except HttpError as e:
+        if 400 <= int(e.resp.status) < 500:
+            return Delivery("failed", f"Gmail rejected the email: {e}")
+        raise UncertainSend(f"Gmail server error: {e}") from e
+    except Exception as e:
+        raise UncertainSend(f"Connection problem while sending: {e}") from e
+    message_id = result.get("id", "")
+    logger.info("Gmail sent message %s", message_id)
+    return Delivery("sent", f"Sent (id={message_id})", message_id, result.get("threadId", ""))
+
+
+def list_recent_message_ids(days=30, max_results=200):
+    """IDs of recent inbox messages, newest first."""
     service = _get_service()
     if not service:
         return []
-
-    try:
-        results = service.users().messages().list(
-            userId="me",
-            q="is:unread",
-            maxResults=max_results,
-        ).execute()
-        messages = results.get("messages", [])
-    except Exception as e:
-        logger.error(f"Gmail list failed: {e}")
-        return []
-
-    unread = []
-    for msg_ref in messages:
-        try:
-            msg = service.users().messages().get(
-                userId="me",
-                id=msg_ref["id"],
-                format="metadata",
-                metadataHeaders=["From", "Subject"],
-            ).execute()
-
-            headers = {h["name"]: h["value"] for h in msg.get("payload", {}).get("headers", [])}
-            sender = headers.get("From", "")
-            subject = headers.get("Subject", "")
-            snippet = msg.get("snippet", "")
-
-            sender_email = sender
-            if "<" in sender and ">" in sender:
-                sender_email = sender.split("<")[-1].rstrip(">")
-
-            unread.append({
-                "message_id": msg_ref["id"],
-                "sender_email": sender_email,
-                "sender_name": sender.split("<")[0].strip() if "<" in sender else sender,
-                "subject": subject,
-                "body": snippet,
-                "thread_id": msg_ref.get("threadId"),
-            })
-        except Exception as e:
-            logger.debug(f"Failed to fetch message {msg_ref['id']}: {e}")
-
-    return unread
+    ids, token = [], None
+    while len(ids) < max_results:
+        page = service.users().messages().list(
+            userId="me", q=f"in:inbox newer_than:{days}d", maxResults=100, pageToken=token).execute()
+        ids += [(m["id"], m.get("threadId", "")) for m in page.get("messages", [])]
+        token = page.get("nextPageToken")
+        if not token:
+            break
+    return ids[:max_results]
 
 
-def mark_as_read(message_id):
-    service = _get_service()
-    if not service:
-        return False
-    try:
-        service.users().messages().modify(
-            userId="me",
-            id=message_id,
-            body={"removeLabelIds": ["UNREAD"]},
-        ).execute()
-        return True
-    except Exception as e:
-        logger.debug(f"Failed to mark message as read: {e}")
-        return False
+def get_message_headers(message_id):
+    msg = _get_service().users().messages().get(
+        userId="me", id=message_id, format="metadata", metadataHeaders=["From", "Subject", "Auto-Submitted"]).execute()
+    headers = {h["name"].lower(): h["value"] for h in msg.get("payload", {}).get("headers", [])}
+    name, address = parseaddr(headers.get("from", ""))
+    return {
+        "message_id": message_id, "thread_id": msg.get("threadId", ""),
+        "sender_name": name, "sender_email": address.lower(),
+        "subject": headers.get("subject", ""),
+        "auto_submitted": headers.get("auto-submitted", "no").lower() not in ("", "no"),
+    }
+
+
+def get_message_text(message_id):
+    """The plain-text body of a message, or its snippet."""
+    msg = _get_service().users().messages().get(userId="me", id=message_id, format="full").execute()
+
+    def find(part):
+        if part.get("mimeType") == "text/plain" and part.get("body", {}).get("data"):
+            data = part["body"]["data"]
+            return base64.urlsafe_b64decode(data + "=" * (-len(data) % 4)).decode("utf-8", "replace")
+        for child in part.get("parts", []) or []:
+            text = find(child)
+            if text:
+                return text
+        return ""
+
+    return find(msg.get("payload", {})) or html.unescape(msg.get("snippet", ""))

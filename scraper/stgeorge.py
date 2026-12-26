@@ -1,4 +1,3 @@
-import re
 import logging
 from typing import List, Dict
 from scraper.playwright_base import PlaywrightScraper, is_research_stream
@@ -16,7 +15,7 @@ STG_DEPARTMENTS = [
     },
     {
         "name": "Cell & Systems Biology",
-        "listing_url": "https://www.csb.utoronto.ca/faculty",
+        "listing_url": "https://csb.utoronto.ca/people/faculty/?_campus=st-george&_appointment=full",
         "type": "cards",
         "card_selector": ".item",
         "name_selector": ".info h4",
@@ -73,7 +72,7 @@ def _scrape_cs_table(pw, dept):
 
                     const nameTd = cells[0];
                     const nameEl = nameTd.querySelector('a');
-                    const name = nameEl ? nameEl.textContent.trim() : nameTd.textContent.trim().split('\\n')[0].trim();
+                    const name = nameEl ? nameEl.textContent.trim() : (nameTd.innerText || '').trim().split('\\n')[0].trim();
                     const html = nameTd.innerHTML;
                     const titleMatch = html.match(/<br>\\s*([^<]+)/);
                     const title = titleMatch ? titleMatch[1].trim() : '';
@@ -163,7 +162,7 @@ def _scrape_cards(pw, dept):
 
 def _scrape_mailto_list(pw, dept):
     """Scrape pages where emails are in mailto links with nearby names."""
-    data = pw.evaluate(dept["listing_url"], """
+    data = pw.evaluate_all(dept["listing_url"], """
         () => {
             const results = [];
             const seen = new Set();
@@ -179,15 +178,15 @@ def _scrape_mailto_list(pw, dept):
                 // Find first capitalized word pair as name
                 let name = '';
                 for (const line of lines) {
-                    const m = line.match(/^[A-Z][a-z]+(?:\\s+[A-Z][a-z]+)+/);
-                    if (m) { name = m[0].trim(); break; }
+                    const label = line.replace(/^(Email\\s*)+/i, '').trim();
+                    if (/^\\p{Lu}\\S*(\\s+\\S+)+$/u.test(label) && label.length < 60) { name = label; break; }
                 }
 
                 results.push({ name, email });
             });
             return results;
         }
-    """)
+    """, key="email")
     if not data:
         return []
 
@@ -339,7 +338,9 @@ def _scrape_dls_table(pw, dept):
 
                 const url = link.href;
 
-                results.push({ name, title, dept: deptText, url });
+                const accepting = row.cells.length > 4 ? row.cells[4].textContent.trim() : '';
+
+                results.push({ name, title, dept: deptText, url, accepting });
             });
             return results;
         }
@@ -353,9 +354,9 @@ def _scrape_dls_table(pw, dept):
             "name": entry["name"],
             "title": entry["title"],
             "email": "",
-            "department": f"{dept['name']} - {entry['dept']}" if entry.get("dept") else dept["name"],
+            "department": dept["name"],
             "lab_url": "",
-            "lab_status": "unknown",
+            "lab_status": {"yes": "accepting", "no": "full"}.get(entry.get("accepting", "").lower(), "unknown"),
             "source": "department",
             "keywords": "",
             "research_summary": "",

@@ -12,6 +12,7 @@ NON_RESEARCH_TITLES = [
     "emeritus", "teaching stream", "part-time", "adjunct",
     "lecturer", "sessional", "clta", "associate member",
     "courtesy appointment", "professor of practice",
+    "postdoctoral", "research associate", "student",
 ]
 
 
@@ -22,6 +23,18 @@ def is_research_stream(title: str) -> bool:
         if exclude in title_lower:
             return False
     return True
+
+
+def _launch(play, headless):
+    """Playwright's own Chromium, or the Edge or Chrome already on this computer.
+    Always a clean profile: the user's own browser session is never touched."""
+    error = None
+    for channel in (None, "msedge", "chrome"):
+        try:
+            return play.chromium.launch(headless=headless, channel=channel)
+        except Exception as e:
+            error = error or e
+    raise RuntimeError("No browser for scraping. Run: python -m playwright install chromium") from error
 
 
 class PlaywrightScraper:
@@ -36,7 +49,7 @@ class PlaywrightScraper:
     def __enter__(self):
         try:
             self._play = sync_playwright().start()
-            self._browser = self._play.chromium.launch(headless=self._headless)
+            self._browser = _launch(self._play, self._headless)
             return self
         except Exception as e:
             logger.error(f"Failed to start Playwright browser: {e}")
@@ -69,10 +82,14 @@ class PlaywrightScraper:
         page = None
         try:
             page = self._browser.new_page()
-            page.goto(url, wait_until="networkidle", timeout=timeout)
+            page.goto(url, wait_until="domcontentloaded", timeout=timeout)
+            try:  # analytics can keep a page busy forever, so quiet is a hope, not a requirement
+                page.wait_for_load_state("networkidle", timeout=8000)
+            except Exception:
+                pass
             return page
         except Exception as e:
-            logger.debug(f"Failed to navigate to {url}: {e}")
+            logger.warning(f"Failed to navigate to {url}: {e}")
             if page:
                 try:
                     page.close()
@@ -96,83 +113,67 @@ class PlaywrightScraper:
             except Exception:
                 pass
 
-    def get_html(self, url: str, timeout: int = 30000) -> str:
-        """Get full HTML content from a page."""
-        page = self.goto(url, timeout)
-        if not page:
-            return ""
-        try:
-            return page.content()
-        except Exception as e:
-            logger.debug(f"Failed to get HTML from {url}: {e}")
-            return ""
-        finally:
-            try:
-                page.close()
-            except Exception:
-                pass
-
-    def get_mailto_emails(self, url: str, timeout: int = 30000) -> List[str]:
-        """Extract all mailto: email addresses from a page."""
-        page = self.goto(url, timeout)
-        if not page:
-            return []
-        try:
-            emails = page.evaluate("""
-                () => Array.from(document.querySelectorAll('a[href*="mailto"]'))
-                    .map(a => a.href.replace('mailto:', '').split('?')[0].trim().toLowerCase())
-                    .filter(e => e.includes('@'))
-            """)
-            return list(set(emails))
-        except Exception as e:
-            logger.debug(f"Failed to extract mailto emails from {url}: {e}")
-            return []
-        finally:
-            try:
-                page.close()
-            except Exception:
-                pass
-
     def extract_text_emails(self, text: str) -> List[str]:
         """Extract email addresses from raw text using regex."""
         found = re.findall(r"[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}", text)
         return list(set(f.lower().strip() for f in found))
 
-    def get_all_emails(self, url: str, timeout: int = 30000) -> List[str]:
-        """Extract all email addresses from a page (mailto links + text)."""
-        page = self.goto(url, timeout)
+    def evaluate_all(self, url: str, js_code: str, key: str, next_js: str = "", max_pages: int = 60) -> List[dict]:
+        """Like evaluate(), for a listing split over several pages.
+
+        Without next_js the pages are ?page=1, ?page=2 and so on (Drupal). With it,
+        next_js must click the "next" control and return false on the last page.
+        """
+        found = {}
+
+        def add(rows):
+            before = len(found)
+            for row in rows or []:
+                found.setdefault(row[key], row)
+            return len(found) > before
+
+        if not next_js:
+            for number in range(max_pages):
+                joiner = "&" if "?" in url else "?"
+                if not add(self.evaluate(f"{url}{joiner}page={number}" if number else url, js_code)):
+                    break
+                self._rate_limit()
+            return list(found.values())
+
+        page = self.goto(url)
         if not page:
             return []
         try:
-            text = page.inner_text("body")
-            mailto_emails = page.evaluate("""
-                () => Array.from(document.querySelectorAll('a[href*="mailto"]'))
-                    .map(a => a.href.replace('mailto:', '').split('?')[0].trim().toLowerCase())
-                    .filter(e => e.includes('@'))
-            """)
-            text_emails = self.extract_text_emails(text)
-            return list(set(mailto_emails + text_emails))
+            add(page.evaluate(js_code))
+            for _ in range(max_pages):
+                if not page.evaluate(next_js):
+                    break
+                for _ in range(40):  # the list is replaced in place, so wait for new names
+                    page.wait_for_timeout(200)
+                    if add(page.evaluate(js_code)):
+                        break
+                else:
+                    logger.warning(f"Stopped early: {url} showed nothing new after 'next'")
+                    break
         except Exception as e:
-            logger.debug(f"Failed to extract emails from {url}: {e}")
-            return []
+            logger.warning(f"Paging stopped on {url} after {len(found)} entries: {e}")
         finally:
-            try:
-                page.close()
-            except Exception:
-                pass
+            page.close()
+        return list(found.values())
 
     def evaluate(self, url: str, js_code: str, timeout: int = 30000):
-        """Execute JavaScript on a page and return the result."""
-        page = self.goto(url, timeout)
-        if not page:
-            return None
-        try:
-            return page.evaluate(js_code)
-        except Exception as e:
-            logger.debug(f"JS evaluation failed on {url}: {e}")
-            return None
-        finally:
+        """Run JavaScript on a page and return the result, or None. Tries twice: big pages sometimes crash a tab."""
+        for attempt in range(2):
+            page = self.goto(url, timeout)
+            if not page:
+                return None
             try:
-                page.close()
-            except Exception:
-                pass
+                return page.evaluate(js_code)
+            except Exception as e:
+                logger.warning(f"Reading {url} failed (attempt {attempt + 1} of 2): {e}")
+            finally:
+                try:
+                    page.close()
+                except Exception:
+                    pass
+        return None

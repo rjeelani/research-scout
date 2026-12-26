@@ -8,6 +8,8 @@ import threading
 import html as html_mod
 from datetime import datetime
 
+from delivery import Delivery, UncertainSend
+
 logger = logging.getLogger(__name__)
 
 OWA_URL = "https://outlook.office365.com/mail/"
@@ -27,20 +29,6 @@ def _screenshot(driver, label):
         driver.save_screenshot(os.path.join(DEBUG_DIR, f"{label}_{ts}.png"))
     except Exception:
         pass
-
-
-def _kill_chrome(kill_browser=False):
-    import subprocess as _sp
-    procs = ["chromedriver.exe"]
-    if kill_browser:
-        procs.append("chrome.exe")
-    for proc_name in procs:
-        for attempt in range(3):
-            try:
-                _sp.run(["taskkill", "/F", "/T", "/IM", proc_name], capture_output=True, timeout=5)
-            except Exception:
-                pass
-            time.sleep(0.5)
 
 
 def _clean_locks(profile_dir):
@@ -159,8 +147,6 @@ def _prepare_headless_profile():
 
 
 def _get_driver(headless=False):
-    _kill_chrome(kill_browser=False)
-
     if headless:
         _prepare_headless_profile()
         profile_dir = HEADLESS_PROFILE
@@ -458,26 +444,35 @@ def _compose_and_send(driver, recipient, subject, body, attachments=None):
                 except Exception:
                     file_input = None
 
-            if file_input:
+            if not file_input:
+                _screenshot(driver, "upload_failed")
+                _discard_compose(driver)
+                raise Exception("Could not attach your files, so the email was not sent")
+            else:
                 file_input.send_keys("\n".join(valid_attachments))
                 time.sleep(2)
                 _screenshot(driver, "after_upload")
-            else:
-                _screenshot(driver, "upload_failed")
 
+    # From the click onwards we cannot prove the email did not go out.
+    clicked = False
     try:
         send = wait.until(EC.element_to_be_clickable((By.CSS_SELECTOR, '[data-automationid="compose-send-button"]')))
+        clicked = True
         send.click()
-    except Exception:
+    except Exception as e:
+        if clicked:
+            raise UncertainSend(f"Outlook send click failed: {e}") from e
         send_btns = driver.find_elements(By.CSS_SELECTOR, 'button[aria-label*="Send"]')
         for btn in send_btns:
             try:
                 aria = btn.get_attribute("aria-label") or ""
                 if aria.lower().startswith("send") and btn.is_displayed():
+                    clicked = True
                     btn.click()
                     break
-            except Exception:
-                pass
+            except Exception as e:
+                if clicked:
+                    raise UncertainSend(f"Outlook send click failed: {e}") from e
         else:
             raise Exception("No valid send button found")
     time.sleep(2)
@@ -500,14 +495,15 @@ def _compose_and_send(driver, recipient, subject, body, attachments=None):
                 error_text = error_elements[0].text
                 _screenshot(driver, "send_error")
                 _discard_compose(driver)
-                raise Exception(f"Send failed with error: {error_text}")
-        except Exception as e:
-            if "Send failed" in str(e):
-                raise
+                raise UncertainSend(f"Outlook showed an error after Send: {error_text}")
+        except UncertainSend:
+            raise
+        except Exception:
+            pass
 
         _screenshot(driver, "compose_still_open")
         _discard_compose(driver)
-        raise Exception("Send button clicked but compose window still open - email may not have sent")
+        raise UncertainSend("Send was clicked but the compose window stayed open")
 
 
 def check_login():
@@ -543,30 +539,29 @@ def get_account_email():
         return False, str(e)
 
 
-def send_email_in_process(recipient, subject, body, attachments=None):
+def deliver(recipient, subject, body, attachments=None):
     driver = None
     try:
         driver = _get_or_create_driver(headless=True)
         driver.get(OWA_URL)
-
         if not _wait_for_login(driver, max_wait=15):
             close_session()
-            logger.info("Headless login failed, trying non-headless mode")
             driver = _get_or_create_driver(headless=False)
             driver.get(OWA_URL)
-
             if not _wait_for_login(driver, max_wait=30):
-                _screenshot(driver, "not_logged_in")
                 close_session()
-                return False, "Not logged in to Outlook"
-
+                return Delivery("failed", "Not logged in to Outlook")
         _compose_and_send(driver, recipient, subject, body, attachments)
-        return True, "Sent"
-    except Exception as e:
-        logger.error(f"send_email_in_process failed: {e}")
-        _screenshot(driver, "send_crash") if driver else None
+        return Delivery("sent", "Sent through Outlook")
+    except UncertainSend:
         close_session()
-        return False, str(e)
+        raise
+    except Exception as e:
+        logger.error("Outlook send failed before the Send click: %s", e)
+        if driver:
+            _screenshot(driver, "send_crash")
+        close_session()
+        return Delivery("failed", str(e))
 
 
 def cmd_open():
@@ -574,7 +569,7 @@ def cmd_open():
         import subprocess
         chrome_path = r"C:\Program Files\Google\Chrome\Application\chrome.exe"
         os.makedirs(PROFILE_DIR, exist_ok=True)
-        proc = subprocess.Popen([
+        subprocess.Popen([
             chrome_path,
             f"--user-data-dir={PROFILE_DIR}",
             "--no-first-run",
@@ -582,41 +577,7 @@ def cmd_open():
             "--disable-features=TranslateUI",
             OWA_URL,
         ])
-        proc.wait()
         return 0
     except Exception as e:
         print(f"Error: {e}", file=sys.stderr)
         return 1
-
-
-if __name__ == "__main__":
-    if len(sys.argv) < 2:
-        print("Usage: _browser_send.py <check|open|send|email> [payload]", file=sys.stderr)
-        sys.exit(1)
-
-    cmd = sys.argv[1]
-
-    if cmd == "open":
-        sys.exit(cmd_open())
-    elif cmd == "check":
-        ok, msg = check_login()
-        if ok:
-            print("OK")
-        sys.exit(0 if ok else 1)
-    elif cmd == "email":
-        ok, msg = get_account_email()
-        if ok:
-            print(msg)
-        sys.exit(0)
-    elif cmd == "send":
-        payload = json.loads(sys.argv[2])
-        ok, msg = send_email_in_process(
-            payload["to"], payload["subject"], payload["body"],
-            payload.get("attachments", [])
-        )
-        if not ok:
-            print(msg, file=sys.stderr)
-        sys.exit(0 if ok else 1)
-    else:
-        print(f"Unknown command: {cmd}", file=sys.stderr)
-        sys.exit(1)

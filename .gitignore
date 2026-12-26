@@ -17,28 +17,12 @@ build/
 .ruff_cache/
 .pytest_cache/
 
-# Data (contains PII, credentials, and login sessions)
-data/chrome_profile/
-data/chrome_profile_headless/
-data/gmail_credentials.json
-data/gmail_token.json
-data/owa_token.json
-data/tokens/
-data/*.db
-data/*.sqlite3
-data/*.log
-data/.chromedriver_path
-data/debug/
-data/emails_to_send/
-data/attachments/
-data/dry_run_sample.json
-data/phase3_*
-data/kill_switch
-data/automation.log
+# Data (contacts, resume, credentials and login sessions)
+data/
 
-# Local scratch scripts
-data/_check.py
-data/dry_run_check.py
+# Virtual environment
+.venv/
+
 scripts/dry_run_check.py
 
 # IDE
@@ -59,3 +43,4 @@ desktop.ini
 # Logs
 *.log
 logs/
+demo_data/

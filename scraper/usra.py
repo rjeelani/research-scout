@@ -1,6 +1,4 @@
-import re
 from bs4 import BeautifulSoup
-from urllib.parse import urljoin
 from scraper.base import safe_request, clean_text
 from database import (
     get_connection, get_or_create_institution, insert_investigator,
@@ -24,8 +22,6 @@ def _extract_name_email_pairs(url):
             continue
         parent = span.parent
         email_a = parent.select_one("a[href^='mailto:']")
-        if not email_a:
-            email_a = soup.select_one(f"a[href^='mailto:'][href*='{name.split()[0].lower()}']")
         email = ""
         if email_a:
             email = email_a["href"].replace("mailto:", "").split("?")[0].strip().lower()
@@ -64,7 +60,7 @@ def import_usra_supervisors():
                 "lab_url": "",
                 "lab_status": "accepting",
                 "source": "usra",
-                "keywords": "Confirmed research supervisor (takes undergraduate researchers)",
+                "keywords": "",
                 "research_summary": "Listed as a research supervisor at UTSC Department of Physical & Environmental Sciences.",
                 "score": 80,
                 "profile_url": "",

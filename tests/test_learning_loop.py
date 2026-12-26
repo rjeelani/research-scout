@@ -1,5 +1,4 @@
 """Tests for learning_loop.py — event tracking."""
-import pytest
 
 
 def _create_investigator(conn):

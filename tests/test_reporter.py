@@ -1,7 +1,6 @@
 """Tests for reporter module."""
 
-import pytest
-from unittest.mock import patch, MagicMock
+from unittest.mock import patch
 from reporter import DailyReporter
 
 

@@ -1,108 +1,56 @@
+"""Hands an email to the one configured transport.
+
+This module only delivers. Anything addressed to a professor must go through
+sending.send_draft(), which applies the safety checks and keeps the records.
+"""
 import logging
-from config import CONTACT_NAME, TEST_EMAIL
+
+from delivery import Delivery, UncertainSend
 
 logger = logging.getLogger(__name__)
 
-_gmail_available = False
-try:
-    import gmail_sender as _gmail
-    _gmail_available = True
-except ImportError:
-    pass
 
-_browser_available = False
-try:
-    import browser_email as _be
-    _browser_available = True
-except ImportError:
-    pass
+def _transport():
+    from config import EMAIL_TRANSPORT
+    if EMAIL_TRANSPORT == "gmail":
+        import gmail_sender
+        return gmail_sender
+    if EMAIL_TRANSPORT == "outlook_browser":
+        import browser_email
+        return browser_email
+    raise ValueError(f"Unknown email_transport {EMAIL_TRANSPORT!r} (use 'gmail' or 'outlook_browser')")
 
 
-def is_available():
-    if _gmail_available:
-        try:
-            if _gmail.is_available():
-                return True
-        except Exception:
-            pass
-    return False
-
-
-def get_account_email():
-    if _gmail_available:
-        try:
-            return _gmail.get_account_email()
-        except Exception:
-            pass
-    return None
+def deliver(recipient_email, subject, body, attachments=None, thread_id=None):
+    """Send once through the configured transport. There is no fallback, on purpose:
+    retrying elsewhere after an unclear failure is how people get emailed twice."""
+    try:
+        return _transport().deliver(recipient_email, subject, body, attachments, thread_id)
+    except UncertainSend as e:
+        return Delivery("uncertain", str(e))
+    except Exception as e:
+        logger.exception("Email transport failed before sending")
+        return Delivery("failed", str(e))
 
 
 def send_email(recipient_name, recipient_email, subject, body, attachments=None):
-    if _gmail_available:
-        try:
-            ok, msg = _gmail.send_email(recipient_email, subject, body, attachments)
-            if ok:
-                return True, msg
-            logger.warning(f"Gmail send failed: {msg}")
-        except Exception as e:
-            logger.warning(f"Gmail send error: {e}")
-    return False, "No sending method available (run --setup-gmail first)"
+    """Send a message to yourself (test email, daily report). Returns (ok, message)."""
+    if not recipient_email:
+        return False, "No recipient address. Add your test address on the Settings page."
+    result = deliver(recipient_email, subject, body, attachments)
+    return result.ok, result.message
 
 
-def send_scheduled(recipient_name, recipient_email, subject, body, send_at, attachments=None):
-    """Send email immediately (scheduled sending not implemented, sends now)."""
-    return send_email(recipient_name, recipient_email, subject, body, attachments)
+def is_available():
+    """Whether the transport is ready, without opening a browser."""
+    try:
+        return bool(_transport().is_available())
+    except Exception as e:
+        logger.debug("Transport check failed: %s", e)
+        return False
 
 
-def send_test_email(subject, body, attachments=None):
-    return send_email("Test User", TEST_EMAIL, subject, body, attachments)
-
-
-def send_batch(draft_ids, progress_callback=None, attachments=None):
-    from database import get_connection
-
-    if not is_available():
-        return 0, len(draft_ids), 0
-
-    conn = get_connection()
-    cursor = conn.cursor()
-    sent = 0
-    failed = 0
-
-    for i, draft_id in enumerate(draft_ids):
-        cursor.execute("SELECT * FROM email_drafts WHERE id = ? AND status = 'draft'", (draft_id,))
-        draft = cursor.fetchone()
-        if not draft:
-            continue
-
-        subject = draft["subject"] if draft["subject"] else "Research opportunity inquiry"
-        ok, msg = send_email(
-            draft["recipient_name"], draft["recipient_email"],
-            subject, draft["draft_text"], attachments,
-        )
-
-        if ok:
-            from database import mark_draft_sent
-            mark_draft_sent(draft_id)
-            sent += 1
-        else:
-            from database import mark_draft_failed
-            mark_draft_failed(draft_id)
-            failed += 1
-
-        if progress_callback:
-            progress_callback(i + 1, len(draft_ids), draft["recipient_name"], ok)
-
-    conn.close()
-    return sent, failed, len(draft_ids) - sent - failed
-
-
-def get_token_status():
-    if _gmail_available:
-        try:
-            available = _gmail.is_available()
-            email = _gmail.get_account_email() if available else None
-            return available, email or "Connected"
-        except Exception:
-            pass
-    return False, "Not connected"
+def describe_transport():
+    from config import EMAIL_TRANSPORT, SENDER_EMAIL
+    label = {"gmail": "Gmail", "outlook_browser": "Outlook (browser)"}.get(EMAIL_TRANSPORT, EMAIL_TRANSPORT)
+    return f"{label}: {SENDER_EMAIL}" if SENDER_EMAIL and EMAIL_TRANSPORT == "gmail" else label

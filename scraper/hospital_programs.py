@@ -1,5 +1,6 @@
+import re
 from bs4 import BeautifulSoup
-from scraper.base import safe_request, clean_text, extract_emails
+from scraper.base import safe_request, extract_emails, normalize_name
 from database import insert_hospital_program
 
 HOSPITAL_PROGRAM_PAGES = [
@@ -46,16 +47,9 @@ def scrape_hospital_programs():
         if not coordinator_email and emails:
             coordinator_email = emails[0]
 
-        coordinator_name = ""
-        for line in text.split("\n"):
-            line = line.strip()
-            if coordinator_email and coordinator_email.split("@")[0].lower() in line.lower():
-                continue
-            if any(w in line.lower() for w in ["coordinator", "contact", "director"]):
-                m = __import__("re").findall(r'([A-Z][a-z]+\s+[A-Z][a-z]+)', line)
-                if m:
-                    coordinator_name = m[0]
-                    break
+        # Only "Coordinator: Jane Smith" counts. No name is better than "Contact Us".
+        named = re.search(r"\b(?:Coordinator|Director)\s*[:,\u2013-]\s*((?:Dr\. )?[A-Z][a-z]+ [A-Z][A-Za-z'-]+)", text)
+        coordinator_name = normalize_name(named[1]) if named else ""
 
         notes = text[:500]
 

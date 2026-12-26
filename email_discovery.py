@@ -1,11 +1,11 @@
-import re
 import time
 import logging
 import socket
-from typing import Optional, Dict, List
-import requests
+from datetime import date
+from typing import Optional, Dict
 from database import get_connection, update_investigator
-from decision_log import log_skipped, log_sent
+from bs4 import BeautifulSoup
+from scraper.base import emails_in_page, name_parts, pick_email, safe_request
 
 logger = logging.getLogger(__name__)
 
@@ -25,10 +25,7 @@ INSTITUTION_PATTERNS = {
     ],
     "UTM": ["{first}.{last}@utoronto.ca"],
     "UTSC": ["{first}.{last}@utoronto.ca"],
-    "Hospitals": [
-        "{first}.{last}@uhn.ca",
-        "{first}.{last}@sickkids.ca",
-    ],
+    "Sunnybrook Research": ["{first}.{last}@sunnybrook.ca"],
 }
 
 KNOWN_DOMAINS = {
@@ -56,8 +53,14 @@ GOVERNMENT_DOMAINS = (
     ".gc.ca", ".gov", ".gov.ca",
 )
 
+# Home-care provider, not a research hospital.
 HEALTHCARE_DOMAINS = (
-    ".vha.ca", ".uhn.ca",
+    ".vha.ca",
+)
+
+RESEARCH_HOSPITAL_DOMAINS = (
+    "uhn.ca", "uhnresearch.ca", "sickkids.ca", "camh.ca", "sunnybrook.ca", "sinaihealth.ca", "lunenfeld.ca",
+    "baycrest.org", "unityhealth.to", "smh.ca", "hollandbloorview.ca", "wchospital.ca", "oicr.on.ca",
 )
 
 ACADEMIC_DOMAIN_SUFFIXES = (
@@ -108,12 +111,9 @@ def _is_institutional_email(email):
         if domain == pattern or domain.endswith("." + pattern):
             return True
 
-    for inst in RESEARCH_INSTITUTE_DOMAINS:
+    for inst in RESEARCH_INSTITUTE_DOMAINS + RESEARCH_HOSPITAL_DOMAINS:
         if domain == inst or domain.endswith("." + inst):
             return True
-
-    if domain.endswith(".ca"):
-        return False
 
     return False
 
@@ -146,6 +146,7 @@ class EmailDiscovery:
     """
 
     def __init__(self):
+        self._quality = "unverified"
         self.strategies = [
             "profile_page_scrape",
             "pubmed_affiliation_parse",
@@ -162,6 +163,7 @@ class EmailDiscovery:
             Verified institutional email address, or None if not found.
         """
         for strategy in self.strategies:
+            self._quality = "unverified"
             try:
                 result = self._try_strategy(strategy, investigator)
                 if result and self._validate_email(result, investigator.get("institution_name", "")):
@@ -189,51 +191,26 @@ class EmailDiscovery:
         return None
 
     def _scrape_profile_page(self, investigator):
-        profile_url = investigator.get("profile_url")
-        if not profile_url:
+        html = safe_request(investigator.get("profile_url") or "", retries=0) if investigator.get("profile_url") else None
+        if not html:
             return None
-
-        try:
-            import requests as req
-            from bs4 import BeautifulSoup
-
-            resp = req.get(profile_url, timeout=10, headers={"User-Agent": "Mozilla/5.0"})
-            if resp.status_code != 200:
-                return None
-
-            soup = BeautifulSoup(resp.text, "html.parser")
-
-            for a in soup.select("a[href*='mailto']"):
-                href = a.get("href", "")
-                email = href.replace("mailto:", "").split("?")[0].strip().lower()
-                if email and "@" in email:
-                    return email
-
-            text = soup.get_text()
-            emails = re.findall(r"[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}", text)
-            for email in emails:
-                email = email.strip().lower()
-                if not email.startswith(JUNK_PREFIXES):
-                    return email
-
-        except Exception as e:
-            logger.debug(f"Profile scrape failed for {investigator['name']}: {e}")
-
-        return None
+        email, quality = pick_email(investigator["name"], emails_in_page(BeautifulSoup(html, "lxml")))
+        self._quality = quality
+        return email or None
 
     def _try_institutional_pattern(self, investigator):
         name = investigator.get("name", "")
         inst_name = investigator.get("institution_name", "")
 
-        parts = name.strip().split()
-        if len(parts) < 2:
+        first, last = name_parts(name)
+        if not first:
             return None
+        fi = first[0]
 
-        first = parts[0].lower()
-        last = parts[-1].lower()
-        fi = first[0] if first else ""
-
-        patterns = INSTITUTION_PATTERNS.get(inst_name, INSTITUTION_PATTERNS.get("University of Toronto", []))
+        if inst_name == "Hospitals":  # the hospital itself is stored as the department
+            patterns = INSTITUTION_PATTERNS.get(investigator.get("department") or "", [])
+        else:
+            patterns = INSTITUTION_PATTERNS.get(inst_name, INSTITUTION_PATTERNS["University of Toronto"])
 
         for pattern in patterns:
             email = pattern.format(first=first, last=last, fi=fi)
@@ -243,55 +220,11 @@ class EmailDiscovery:
         return None
 
     def _try_pubmed_affiliation(self, investigator):
-        name = investigator.get("name", "")
-        if not name or len(name.split()) < 2:
-            return None
-
-        parts = name.split()
-        last_name = parts[-1]
-        first_name = parts[0]
-
-        try:
-            resp = requests.get(
-                "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esearch.fcgi",
-                params={
-                    "db": "pubmed",
-                    "term": f'{last_name}[Author] {first_name}[Author]',
-                    "retmax": 1,
-                },
-                timeout=10,
-            )
-            if resp.status_code != 200:
-                return None
-
-            import xml.etree.ElementTree as ET
-            root = ET.fromstring(resp.content)
-            pmids = [el.text for el in root.findall(".//Id") if el.text]
-            if not pmids:
-                return None
-
-            time.sleep(0.5)
-            fetch_resp = requests.get(
-                "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/efetch.fcgi",
-                params={"db": "pubmed", "id": pmids[0], "retmode": "xml"},
-                timeout=10,
-            )
-            if fetch_resp.status_code != 200:
-                return None
-
-            affil_root = ET.fromstring(fetch_resp.content)
-            for affil in affil_root.findall(".//Affiliation"):
-                if affil.text:
-                    emails = re.findall(r"[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}", affil.text)
-                    for email in emails:
-                        email = email.strip().lower()
-                        if not email.startswith(JUNK_PREFIXES) and self._validate_email(email, ""):
-                            return email
-
-        except Exception as e:
-            logger.debug(f"PubMed affiliation parse failed for {name}: {e}")
-
-        return None
+        """Corresponding-author addresses. Papers list many people's, so the name has to fit."""
+        from scraper.pubmed import find_affiliation_emails
+        email, quality = pick_email(investigator["name"], find_affiliation_emails(investigator["name"]))
+        self._quality = quality
+        return email if quality in ("exact", "initials", "partial") else None
 
     def _validate_email(self, email, institution_name):
         if not email or "@" not in email:
@@ -316,8 +249,9 @@ class EmailDiscovery:
 
     def _log_discovery(self, investigator_id, strategy, email, email_source=None):
         source = email_source or strategy
+        self._last_strategy = strategy
         logger.info(f"Discovered email for PI {investigator_id}: {email} (strategy: {strategy})")
-        update_investigator(investigator_id, email=email, email_verified=strategy, email_source=source)
+        update_investigator(investigator_id, email=email, email_verified=self._quality, email_source=source)
 
     def run_batch(self, limit: int = 100) -> Dict:
         """Run email discovery on a batch of investigators without emails.
@@ -336,7 +270,7 @@ class EmailDiscovery:
             FROM investigators i
             JOIN institutions inst ON i.institution_id = inst.id
             WHERE (i.email IS NULL OR i.email = '' OR length(i.email) < 4)
-            AND i.profile_url IS NOT NULL AND i.profile_url != ''
+            AND (i.email_checked IS NULL OR i.email_checked < date('now', '-30 days'))
             ORDER BY i.score DESC
             LIMIT ?
         """, (limit,))
@@ -352,13 +286,13 @@ class EmailDiscovery:
             try:
                 inv_dict = dict(inv)
                 email = self.discover_email(inv_dict)
+                update_investigator(inv["id"], email_checked=date.today().isoformat())
                 if email:
                     stats["found"] += 1
-                    strategy = inv_dict.get("email_verified", "unknown")
+                    strategy = self._last_strategy
                     stats["strategies"][strategy] = stats["strategies"].get(strategy, 0) + 1
             except Exception as e:
                 logger.debug(f"Email discovery failed for {inv['name']}: {e}")
             stats["checked"] += 1
-            time.sleep(2)
 
         return stats

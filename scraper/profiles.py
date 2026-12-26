@@ -1,8 +1,10 @@
 import re
 import json
+from urllib.parse import urlparse
 import logging
+from datetime import date
 from bs4 import BeautifulSoup
-from scraper.base import clean_text, make_absolute
+from scraper.base import clean_text, emails_in_page, has_term, make_absolute, name_parts, pick_email
 from scraper.playwright_base import PlaywrightScraper
 from database import get_connection, update_investigator
 
@@ -49,40 +51,58 @@ def enrich_profiles(batch_size: int = 200) -> int:
     conn = get_connection()
     cursor = conn.cursor()
     cursor.execute("""
-        SELECT id, name, profile_url, department, email, keywords, lab_url, research_summary
+        SELECT id, name, title, profile_url, department, email, keywords, lab_url, research_summary
         FROM investigators
         WHERE profile_url IS NOT NULL AND profile_url != ''
-        AND (keywords IS NULL OR keywords = '' OR email IS NULL OR email = ''
-             OR lab_url IS NULL OR lab_url = '' OR lab_members IS NULL
-             OR research_topics IS NULL)
+        AND (profile_checked IS NULL OR profile_checked < date('now', '-30 days'))
         ORDER BY score DESC
         LIMIT ?
     """, (batch_size,))
-    need_enrichment = cursor.fetchall()
+    need_enrichment = [dict(r) for r in cursor.fetchall()]
     conn.close()
 
     enriched = 0
     if not need_enrichment:
         return 0
 
+    trouble = {}  # website -> page loads that failed in a row
     with PlaywrightScraper(delay=0.1) as pw:
         for inv in need_enrichment:
+            host = urlparse(inv["profile_url"]).netloc
+            if trouble.get(host, 0) >= 3:
+                continue  # the site is struggling: leave its people for the next run
             try:
                 page = pw._browser.new_page()
+                page.route("**/*", lambda route: route.abort() if route.request.resource_type in (
+                    "image", "font", "media") else route.continue_())
                 page.goto(inv["profile_url"], wait_until="domcontentloaded", timeout=15000)
                 html = page.content()
                 text = page.inner_text("body")
                 soup = BeautifulSoup(html, "html.parser")
-                email = _extract_email(page, soup, text, inv)
+                email, email_quality = pick_email(inv["name"], emails_in_page(soup, text))
                 page.close()
+                trouble[host] = 0
             except Exception as e:
-                logger.debug(f"Failed to load profile for {inv['name']}: {e}")
+                logger.warning("Failed to load profile for %s: %s", inv["name"], str(e).splitlines()[0])
+                trouble[host] = trouble.get(host, 0) + 1
+                if trouble[host] == 3:
+                    logger.warning("%s is not responding; skipping it until the next run", host)
+                if "Timeout" not in str(e):
+                    update_investigator(inv["id"], profile_checked=date.today().isoformat())
                 try:
                     page.close()
                 except Exception:
                     pass
                 pw._rate_limit()
                 continue
+
+            own_lab = _extract_lab_url(soup, inv["profile_url"], name_parts(inv["name"])[1])
+            # Menus and footers list every topic the site covers, not this person's.
+            for tag in soup.select("nav, header, footer, aside, script, style, noscript, form, [role=navigation], "
+                                   "[class*=menu], [class*=breadcrumb]"):
+                if not tag.decomposed and tag.name not in ("html", "body", "main"):
+                    tag.decompose()
+            text = soup.get_text("\n")
 
             # Stage 1: Try specific research-content selectors
             specific_selectors = [
@@ -119,12 +139,13 @@ def enrich_profiles(batch_size: int = 200) -> int:
             keywords = _extract_keywords(body_text)
             research_topics = _extract_research_topics(body_text)
 
-            lab_url = _extract_lab_url(soup, inv["profile_url"])
+            lab_url = own_lab or _extract_lab_url(soup, inv["profile_url"])
             lab_members = _extract_lab_members(soup, text)
             lab_projects = _extract_lab_projects(soup, text)
             positions = _extract_positions(soup, text)
 
             updates = {
+                "title": None if inv["title"] else _extract_title(text),
                 "keywords": keywords,
                 "research_summary": research_summary,
                 "research_topics": json.dumps(research_topics) if research_topics else None,
@@ -133,8 +154,10 @@ def enrich_profiles(batch_size: int = 200) -> int:
                 "lab_projects": json.dumps(lab_projects) if lab_projects else None,
                 "specific_positions": json.dumps(positions) if positions else None,
             }
-            if email and (not inv.get("email") or inv["email"] == ""):
-                updates["email"] = email
+            updates = {k: v for k, v in updates.items() if v}  # never blank out what we know
+            updates["profile_checked"] = date.today().isoformat()
+            if email and not inv["email"]:
+                updates.update(email=email, email_verified=email_quality, email_source="profile_page")
 
             update_investigator(inv["id"], **updates)
             enriched += 1
@@ -144,14 +167,17 @@ def enrich_profiles(batch_size: int = 200) -> int:
 
 
 def _extract_keywords(text):
-    if not text:
-        return ""
-    text_lower = text.lower()
-    found = []
-    for kw in RESEARCH_KEYWORDS:
-        if kw.lower() in text_lower and kw not in found:
-            found.append(kw)
-    return ", ".join(found[:15]) if found else text[:300]
+    """Known research terms on the page. Empty when none are found, never raw page text."""
+    text = re.sub(r"\bCell (?:&|and) Systems Biology\b", " ", text, flags=re.I)  # a department, not a topic
+    return ", ".join([kw for kw in RESEARCH_KEYWORDS if len(kw) > 1 and has_term(kw, text)][:15])
+
+
+def _extract_title(text):
+    """The person's position, from the top of their page."""
+    for line in (" ".join(l.split()) for l in text[:3000].splitlines()):
+        if len(line) < 120 and re.search(r"\b(?:professor|scientist|investigator|emerit(?:us|a))\b", line, re.I):
+            return re.sub(r"^(?:job )?title:\s*", "", line, flags=re.I)
+    return None
 
 
 def _extract_research_topics(text):
@@ -162,83 +188,27 @@ def _extract_research_topics(text):
     for sentence in sentences[:20]:
         sentence = sentence.strip()
         if len(sentence) > 20 and len(sentence) < 200:
-            if any(kw.lower() in sentence.lower() for kw in RESEARCH_KEYWORDS[:20]):
+            if any(has_term(kw, sentence) for kw in RESEARCH_KEYWORDS[:20]):
                 topics.append(sentence)
     return topics[:5]
 
 
-def _extract_lab_url(soup, base_url):
+def _extract_lab_url(soup, base_url, last_name=""):
+    """A link to the PI's own lab site, not 'available', 'syllabus' or 'collaborators'."""
     for a in soup.select("a[href]"):
-        href = a.get("href", "")
-        t = a.get_text(strip=True).lower()
-        if any(w in t for w in ["lab website", "research lab", "group website", "lab", "research group"]):
+        href, label = a["href"], a.get_text(" ", strip=True)
+        if href.startswith(("mailto:", "tel:", "#", "javascript:")):
+            continue
+        if last_name:  # first pass: only a site with the PI's own name in its address
+            host = re.match(r"https?://([^/]+)", href)
+            if len(last_name) > 3 and host and (last_name in host[1].lower() or ("lab" in host[1] and last_name in href.lower())):
+                return href
+            continue
+        if len(label) < 60 and re.search(r"\b(?:lab|laboratory|research group|group website)\b", label, re.I) \
+                and not re.search(r"\b(?:labs|laboratories|safety|facilit|directory|testing|websites?$)", label, re.I):
             return make_absolute(base_url, href)
-        if "lab" in href.lower() and ("http" in href or href.startswith("/")):
-            if any(t in href.lower() for t in ["/lab/", "lab.html", "lab.php"]):
-                return make_absolute(base_url, href)
-    return ""
-
-
-def _extract_email(page, soup, text, inv):
-    """Extract PI email from profile page. Prioritizes:
-    1. mailto: links (highest confidence)
-    2. Name-pattern matching emails (e.g., first.last@)
-    3. First non-junk email on page (fallback)
-    """
-    pi_name = (inv.get("name") or "").lower()
-    name_parts = pi_name.split()
-    first = name_parts[0].lower() if name_parts else ""
-    last = name_parts[-1].lower() if len(name_parts) > 1 else ""
-
-    junk = ("noreply", "no-reply", "donotreply", "webmaster", "postmaster")
-
-    # Strategy 1: mailto: links (highest priority)
-    try:
-        mailto_els = page.query_selector_all('a[href*="mailto"]')
-        if mailto_els:
-            for el in mailto_els:
-                href = el.get_attribute("href") or ""
-                e = href.replace("mailto:", "").split("?")[0].strip().lower()
-                if e and "@" in e and "." in e.split("@")[1]:
-                    if not e.startswith(junk):
-                        return e
-    except Exception:
-        pass
-
-    # Strategy 2: name-pattern matching in page text
-    all_emails = re.findall(r"[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}", text)
-    candidate_emails = []
-    for e in all_emails:
-        e = e.strip().lower()
-        if "@" not in e or "." not in e.split("@")[1]:
-            continue
-        if e.startswith(junk):
-            continue
-        prefix = e.split("@")[0]
-        score = 0
-        if first and last:
-            if f"{first}.{last}" in prefix:
-                score = 100
-            elif f"{first[0]}{last}" in prefix or f"{first}{last[0]}" in prefix:
-                score = 80
-            elif first in prefix and last in prefix:
-                score = 60
-            elif last in prefix:
-                score = 40
-        if score > 0:
-            candidate_emails.append((score, e))
-
-    if candidate_emails:
-        candidate_emails.sort(key=lambda x: x[0], reverse=True)
-        return candidate_emails[0][1]
-
-    # Strategy 3: first non-junk email (fallback)
-    for e in all_emails:
-        e = e.strip().lower()
-        if "@" in e and "." in e.split("@")[1]:
-            if not e.startswith(junk):
-                return e
-
+        if re.search(r"https?://[^/]*lab[./]", href, re.I) or re.search(r"/lab/", href, re.I):
+            return make_absolute(base_url, href)
     return ""
 
 

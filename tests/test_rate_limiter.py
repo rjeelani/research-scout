@@ -1,5 +1,4 @@
 """Tests for rate_limiter.py — email rate limiting."""
-import pytest
 
 def test_check_rate_limit_returns_tuple(mock_db):
     from rate_limiter import check_rate_limit

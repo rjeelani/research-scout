@@ -1,24 +1,16 @@
 """Tests for auth_manager module."""
 
 import os
-import pytest
-from unittest.mock import patch, MagicMock
+from unittest.mock import patch
 from auth_manager import AuthManager
 
 
 class TestAuthManager:
-    def test_check_session_health_no_token(self, mock_db):
-        auth = AuthManager()
-        with patch("outlook_api.get_cached_token", return_value=None):
-            with patch.object(auth, "attempt_silent_refresh", return_value=False):
-                result = auth.check_session_health()
-                assert result is False
-
-    def test_check_session_health_with_token(self, mock_db):
-        auth = AuthManager()
-        with patch("outlook_api.get_cached_token", return_value=("abc", "refresh_token")):
-            result = auth.check_session_health()
-            assert result is True
+    def test_session_health_follows_the_transport(self):
+        with patch("email_sender.is_available", return_value=False):
+            assert AuthManager().check_session_health() is False
+        with patch("email_sender.is_available", return_value=True):
+            assert AuthManager().check_session_health() is True
 
     def test_is_reauth_pending_false(self, mock_db):
         auth = AuthManager()

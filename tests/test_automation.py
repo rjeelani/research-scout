@@ -1,7 +1,5 @@
 """Tests for automation.py — daemon and pipeline."""
 import os
-import json
-import pytest
 
 def test_setup_logging(tmp_path):
     from automation import setup_logging

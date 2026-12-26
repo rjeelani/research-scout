@@ -1,8 +1,10 @@
 import logging
-from typing import Dict, Optional
+from typing import Dict
 
 from database import init_db, get_or_create_institution, insert_investigator, insert_publications, init_pipeline_status, get_connection
 from scoring import score_investigator
+from scraper.base import match_email_to_name, normalize_name
+from scraper.playwright_base import is_research_stream
 
 logger = logging.getLogger(__name__)
 
@@ -12,12 +14,9 @@ def run_discovery(progress_callback=None) -> int:
 
     Pipeline steps:
     1. Scrape department pages (research-stream only)
-    2. Enrich profiles with research keywords
-    3. Verify emails against profile pages
-    4. Scan lab websites for student availability
-    5. Import USRA supervisors
-    6. Find hospital program contacts
-    7. PubMed enrichment
+    2. Import USRA supervisors and hospital programs
+    3. Find who publishes on the student's interests, and rank everyone by fit
+    4. For the best fits first: read profiles, papers, email addresses and lab sites
 
     Args:
         progress_callback: Optional callable(msg: str, progress: float) for UI updates.
@@ -28,13 +27,16 @@ def run_discovery(progress_callback=None) -> int:
     init_db()
 
     steps = [
-        ("department", "Scraping department pages (research-stream only)..."),
-        ("profiles", "Enriching profiles with research keywords..."),
-        ("email_verify", "Verifying emails against profile pages..."),
-        ("lab_check", "Scanning lab websites for student availability..."),
-        ("usra", "Importing USRA supervisors..."),
-        ("hospital", "Finding hospital program contacts..."),
-        ("pubmed", "Enriching with PubMed publications..."),
+        ("department", "Reading department and hospital directories"),
+        ("usra", "Adding USRA supervisors"),
+        ("hospital", "Finding hospital student programs"),
+        ("interests", "Finding who publishes on your interests"),
+        ("profiles", "Reading profile pages, best matches first"),
+        ("pubmed", "Reading recent papers, best matches first"),
+        ("email_verify", "Checking email addresses"),
+        ("emails", "Looking for missing email addresses"),
+        ("lab_check", "Checking lab websites for openings"),
+        ("ranking", "Ranking everyone by fit"),
     ]
     total_steps = len(steps)
 
@@ -49,6 +51,15 @@ def run_discovery(progress_callback=None) -> int:
             elif phase == "profiles":
                 from scraper.profiles import enrich_profiles
                 count = enrich_profiles()
+            elif phase == "interests":
+                from matching import study_interests
+                count = study_interests()
+            elif phase == "ranking":
+                from matching import rescore_investigators
+                count = rescore_investigators()
+            elif phase == "emails":
+                from email_discovery import EmailDiscovery
+                count = EmailDiscovery().run_batch(limit=60)["found"]
             elif phase == "email_verify":
                 from scraper.email_verifier import verify_emails
                 stats = verify_emails(batch_size=200)
@@ -75,8 +86,10 @@ def run_discovery(progress_callback=None) -> int:
                 progress_callback(f"{msg} failed: {e}", (i + 1) / total_steps)
             results[phase] = 0
 
+    from outlook_import import apply_already_emailed
+    apply_already_emailed()
     if progress_callback:
-        progress_callback("Discovery complete!", 1.0)
+        progress_callback("Finished", 1.0)
 
     conn = get_connection()
     cursor = conn.cursor()
@@ -116,6 +129,11 @@ def _run_department_scrapers() -> int:
         for inv_data in raw:
             try:
                 inv_data["institution_id"] = inst_id
+                inv_data["name"] = normalize_name(inv_data.get("name"))
+                if not inv_data["name"] or not is_research_stream(inv_data.get("title") or ""):
+                    continue
+                if inv_data.get("email"):
+                    inv_data["email_verified"] = match_email_to_name(inv_data["name"], inv_data["email"])
                 pubs = inv_data.pop("publications", [])
                 score, _, _, _ = score_investigator(
                     inv_data["name"], inv_data.get("title"),
@@ -129,7 +147,7 @@ def _run_department_scrapers() -> int:
                 init_pipeline_status(inv_id)
                 total += 1
             except Exception as e:
-                logger.debug(f"Failed to insert investigator {inv_data.get('name', '?')}: {e}")
+                logger.warning(f"Failed to insert investigator {inv_data.get('name', '?')}: {e}")
                 continue
 
     logger.info(f"Department scrapers completed: {total} investigators inserted")

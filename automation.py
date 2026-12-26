@@ -18,35 +18,41 @@ def _signal_handler(sig, frame):
 
 
 def setup_logging(log_file=None, log_level="INFO"):
-    level = getattr(logging, log_level.upper(), logging.INFO)
-
-    fmt = logging.Formatter(
-        "%(asctime)s [%(levelname)s] %(name)s: %(message)s",
-        datefmt="%Y-%m-%d %H:%M:%S",
-    )
-
-    console = logging.StreamHandler(sys.stdout)
-    console.setLevel(level)
-    console.setFormatter(fmt)
-
-    handlers = [console]
-
+    """Log to the console and a file. Safe to call more than once."""
+    fmt = logging.Formatter("%(asctime)s [%(levelname)s] %(name)s: %(message)s", datefmt="%Y-%m-%d %H:%M:%S")
+    root = logging.getLogger()
+    root.setLevel(getattr(logging, log_level.upper(), logging.INFO))
+    if not any(getattr(h, "_scout_console", False) for h in root.handlers):
+        console = logging.StreamHandler(sys.stdout)
+        console.setFormatter(fmt)
+        console._scout_console = True
+        root.addHandler(console)
     if log_file:
-        os.makedirs(os.path.dirname(log_file), exist_ok=True)
-        file_handler = logging.FileHandler(log_file, encoding="utf-8")
-        file_handler.setLevel(level)
-        file_handler.setFormatter(fmt)
-        handlers.append(file_handler)
+        path = os.path.abspath(log_file)
+        if not any(getattr(h, "baseFilename", None) == path for h in root.handlers):
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            handler = logging.FileHandler(path, encoding="utf-8")
+            handler.setFormatter(fmt)
+            root.addHandler(handler)
 
-    logging.basicConfig(level=level, handlers=handlers)
 
-
-def _is_in_send_window():
-    from config import SEND_WINDOW_ENABLED, SEND_WINDOW_HOURS, SEND_WINDOW_DAYS
-    if not SEND_WINDOW_ENABLED:
-        return True
-    now = datetime.now()
-    return now.weekday() in SEND_WINDOW_DAYS and now.hour in SEND_WINDOW_HOURS
+def _hold_daemon_lock(data_dir, name="daemon.lock"):
+    """Hold a lock file for as long as this process lives, so only one daemon runs.
+    Returns the open file, or None if another daemon has it."""
+    os.makedirs(data_dir, exist_ok=True)
+    handle = open(os.path.join(data_dir, name), "a+")
+    try:
+        if os.name == "nt":
+            import msvcrt
+            handle.seek(0)
+            msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        handle.close()
+        return None
+    return handle
 
 
 def _load_state(state_path):
@@ -77,107 +83,62 @@ def _save_state(state_path, state):
 
 
 def run_once():
-    """Run one full automation cycle. Returns results dict."""
-    from database import init_db
+    """Run one full cycle: replies, follow-ups, enrichment, then new drafts."""
+    from database import get_connection, init_db
     init_db()
 
-    from orchestrator import auto_generate_and_send, process_followups, check_replies, enrich_pis
-    from config import DRY_RUN
+    import config
+    config.refresh()  # the Settings page may have changed since this process started
+    from auth_manager import AuthManager
+    from orchestrator import auto_generate_and_send, check_replies, enrich_pis, process_followups
 
-    results = {
-        "timestamp": datetime.now().isoformat(),
-        "replies": [],
-        "followups": {"sent": 0, "skipped": 0, "failed": 0, "total_due": 0},
-        "enrichment": {"pubmed": 0, "profiles": 0, "availability": 0},
-        "generation": {},
-        "auth_status": "ok",
-    }
-
+    results = {"timestamp": datetime.now().isoformat(), "auth_status": "ok"}
     logger.info("=== Starting automation cycle ===")
 
-    from auth_manager import AuthManager
-    from config import SAFE_MODE
     auth = AuthManager()
-
-    session_ok = auth.check_session_health()
-    if not session_ok:
-        if SAFE_MODE:
-            logger.info("Headless session check failed (expected with UofT SSO) — safe_mode ON, continuing")
-            session_ok = True
-        else:
-            logger.warning("OWA session expired — skipping email-sending stages")
+    if auth.check_session_health():
+        auth.clear_reauth_flag()
+    else:
+        logger.warning("Email account is not connected: drafting works, sending does not")
+        results["auth_status"] = "not connected"
+        if not config.DRY_RUN:
             auth.notify_reauth_needed()
-            results["auth_status"] = "expired"
-    else:
-        if auth.is_reauth_pending():
-            auth.clear_reauth_flag()
-            logger.info("Session restored — cleared reauth flag")
 
-    logger.info("Checking for replies...")
-    replies = check_replies()
-    results["replies"] = replies
-    if replies:
-        logger.info(f"Processed {len(replies)} replies")
-        for r in replies:
-            logger.info(f"  {r['investigator_name']}: {r['classification']}")
+    # Replies first, so nobody who just answered gets a follow-up.
+    results["replies"], replies_checked = check_replies()
+    results["followups"] = process_followups(replies_checked)
 
-    if session_ok:
-        logger.info("Checking for due follow-ups...")
-        followups = process_followups()
-        results["followups"] = followups
-        if followups["total_due"] > 0:
-            logger.info(f"Follow-ups: {followups['sent']} sent, {followups['skipped']} skipped, {followups['failed']} failed")
-    elif SAFE_MODE:
-        logger.info("Session check skipped (safe_mode ON) — processing follow-ups")
-        followups = process_followups()
-        results["followups"] = followups
-    else:
-        logger.info("Skipping follow-ups (session expired)")
+    conn = get_connection()
+    empty = conn.execute("SELECT COUNT(*) FROM investigators").fetchone()[0] == 0
+    conn.close()
+    if empty:
+        logger.info("No PIs yet, running discovery first (this takes several minutes)")
+        from scraper import run_discovery
+        results["discovered"] = run_discovery()
+    results["enrichment"] = enrich_pis()
+    results["generation"] = auto_generate_and_send()
+    if "error" in results["generation"]:
+        logger.warning("Drafting stopped: %s", results["generation"]["error"])
 
-    logger.info("Enriching PIs...")
-    enrichment = enrich_pis()
-    results["enrichment"] = enrichment
-    total_enriched = sum(enrichment.values())
-    if total_enriched > 0:
-        logger.info(f"Enriched: {enrichment['pubmed']} PubMed, {enrichment['profiles']} profiles, {enrichment['availability']} availability")
-
-    from config import SAFE_MODE
-    can_generate = session_ok and _is_in_send_window()
-    if not can_generate and SAFE_MODE and not session_ok:
-        logger.info("Session expired but safe_mode ON — generating drafts only (no sending)")
-        can_generate = True
-
-    if can_generate:
-        logger.info("Generating emails...")
-        generation = auto_generate_and_send(dry_run=DRY_RUN or not session_ok)
-        results["generation"] = generation
-        if "error" in generation:
-            logger.warning(f"Generation error: {generation['error']}")
-        else:
-            logger.info(
-                f"Generated: {generation['generated']}, "
-                f"Sent: {generation['sent']}, "
-                f"Drafts: {generation['drafts']}, "
-                f"Failed: {generation['failed']}, "
-                f"Skipped: {generation['skipped']}"
-            )
-    else:
-        logger.info("Outside send window — skipping email generation")
-
-    from config import _config
-    daily_report_enabled = _config.get("daily_report_enabled", True)
-    daily_report_hour = _config.get("daily_report_hour", 23)
-    if daily_report_enabled and datetime.now().hour == daily_report_hour:
-        try:
-            from reporter import DailyReporter
-            reporter = DailyReporter()
-            reporter.send_report()
-            logger.info("Daily report sent")
-        except Exception as e:
-            logger.warning(f"Daily report failed: {e}")
-
+    if config._config.get("daily_report_enabled", True) and \
+            datetime.now().hour == config._config.get("daily_report_hour", 23):
+        _send_daily_report_once(config.DATA_DIR)
     logger.info("=== Cycle complete ===")
     return results
+
+
+def _send_daily_report_once(data_dir):
+    stamp = os.path.join(data_dir, "last_report.txt")
+    today = datetime.now().date().isoformat()
+    if os.path.isfile(stamp) and open(stamp, encoding="utf-8").read().strip() == today:
+        return
+    from reporter import DailyReporter
+    ok, message = DailyReporter().send_report()
+    if ok:
+        with open(stamp, "w", encoding="utf-8") as f:
+            f.write(today)
+    else:
+        logger.warning("Daily report failed: %s", message)
 
 
 def run_daemon(interval_minutes=None):
@@ -188,6 +149,11 @@ def run_daemon(interval_minutes=None):
         interval_minutes = DAEMON_INTERVAL_MINUTES
 
     setup_logging(LOG_FILE, LOG_LEVEL)
+
+    lock = _hold_daemon_lock(DATA_DIR)
+    if lock is None:
+        logger.error("Another daemon is already running")
+        return False
 
     signal.signal(signal.SIGINT, _signal_handler)
     signal.signal(signal.SIGTERM, _signal_handler)
@@ -241,33 +207,27 @@ def run_daemon(interval_minutes=None):
             os.remove(pid_path)
     except Exception:
         pass
+    lock.close()
+    return True
 
 
-def run_enrichment_burst(batch_size=200, delay_seconds=1.5):
-    """Large enrichment pass. Called automatically when enriched < 500 and last run > 2 hours ago."""
-    from scraper.pubmed import enrich_with_pubmed, enrich_with_pubmed_burst
-    from orchestrator import enrich_pis
+def run_enrichment_burst(batch_size=200):
+    """Look up papers for many PIs at once."""
     from database import get_connection
+    from scraper.pubmed import enrich_with_pubmed
 
-    logger.info(f"Starting enrichment burst (batch_size={batch_size})")
+    def counts():
+        conn = get_connection()
+        row = conn.execute("SELECT COUNT(DISTINCT investigator_id), COUNT(*) FROM publications").fetchone()
+        total = conn.execute("SELECT COUNT(*) FROM investigators").fetchone()[0]
+        conn.close()
+        return row[0], row[1], total
 
-    conn = get_connection()
-    cursor = conn.cursor()
-    cursor.execute("SELECT COUNT(DISTINCT investigator_id) as cnt FROM publications")
-    enriched_count = cursor.fetchone()["cnt"]
-    cursor.execute("SELECT COUNT(*) as cnt FROM investigators")
-    total_count = cursor.fetchone()["cnt"]
-    conn.close()
-
-    logger.info(f"Enrichment progress: {enriched_count}/{total_count} PIs enriched")
-
-    if enriched_count < 500:
-        logger.info("Running burst PubMed enrichment...")
-        enriched = enrich_with_pubmed_burst(batch_size=batch_size, delay_seconds=delay_seconds)
-        logger.info(f"Burst enriched {enriched} PIs")
-        return {"pubmed_burst": enriched, "total_enriched": enriched_count + enriched}
-
-    return {"pubmed_burst": 0, "total_enriched": enriched_count}
+    _, papers_before, _ = counts()
+    enriched = enrich_with_pubmed(batch_size=batch_size)
+    with_papers, papers, total = counts()
+    return {"total": total, "enriched": enriched, "publications": papers - papers_before,
+            "without_papers": total - with_papers}
 
 
 def get_status():

@@ -2,7 +2,6 @@ import os
 import re
 import json
 import logging
-from datetime import date
 
 logger = logging.getLogger(__name__)
 
@@ -92,8 +91,6 @@ def analyze_transcript(transcript_path):
 def generate_student_profile(resume_data, transcript_data, student_name=""):
     skills = resume_data.get("skills", [])
     tools = [s for s in skills if s.lower() in _TECHNICAL_TOOLS]
-    programming = [s for s in skills if s.lower() in _PROGRAMMING_LANGUAGES]
-    lab_techniques = [s for s in skills if s.lower() in _LAB_TECHNIQUES]
 
     top_courses = transcript_data.get("top_courses", [])
     gpa = transcript_data.get("gpa")
@@ -131,7 +128,11 @@ def _extract_skills_from_text(text):
     text_lower = text.lower()
     found = []
     for kw in programming + tools + lab + methods:
-        if kw in text_lower and kw not in found:
+        if kw == "r":  # a lone capital R, not R&D or an initial
+            hit = re.search(r"(?<![\w&.])R(?![\w&.'])", text)
+        else:
+            hit = re.search(rf"(?<!\w){re.escape(kw)}(?!\w)", text_lower)
+        if hit and kw not in found:
             found.append(kw)
     return found
 
@@ -163,7 +164,7 @@ def _extract_courses_from_text(text):
     lines = text.split("\n")
     for line in lines:
         line = line.strip()
-        grade_match = re.search(r'([A-F][+-]?)\s*$', line)
+        grade_match = re.search(r'(?<!\S)([A-F][+-]?)\s*$', line)
         if grade_match:
             course_name = line[:grade_match.start()].strip()
             grade = grade_match.group(1)
@@ -310,3 +311,48 @@ _TECHNICAL_TOOLS = {"git", "linux", "docker", "github", "latex", "word", "excel"
                      "spss", "sas", "stata", "graphpad", "imagej", "seurat", "scanpy", "nextflow", "snakemake"}
 _LAB_TECHNIQUES = {"pcr", "qpcr", "western blot", "elisa", "flow cytometry", "cell culture", "microscopy",
                     "confocal", "facs", "crispr", "rna extraction", "dna extraction", "protein purification"}
+
+
+def interests_from_text(text):
+    """Turn "genomics, machine learning" into the stored interest format."""
+    topics = list(dict.fromkeys(t.strip().lower() for t in (text or "").split(",") if t.strip()))
+    return [{"topic": t, "confidence": max(0.5, 1.0 - i * 0.1)} for i, t in enumerate(topics)]
+
+
+def build_profile(resume_path=None, transcript_path=None):
+    """Read the user's PDFs and .env into a profile dict. Returns (profile, warnings)."""
+    import config
+    warnings, resume, transcript = [], {}, {}
+    for label, path, analyze in (("resume", resume_path or config.RESUME_PATH, analyze_resume),
+                                 ("transcript", transcript_path or config.TRANSCRIPT_PATH, analyze_transcript)):
+        if not os.path.isfile(path):
+            continue
+        result = analyze(path)
+        if "error" in result:
+            warnings.append(f"Could not read your {label}: {result['error']}")
+        elif label == "resume":
+            resume = result
+        else:
+            transcript = result
+
+    skills = list(resume.get("skills", []))
+    skills += [s.strip().lower() for s in config.STUDENT_SKILLS.split(",")
+               if s.strip() and s.strip().lower() not in skills]
+    profile = generate_student_profile({**resume, "skills": skills}, transcript, config.CONTACT_NAME)
+    profile.update(email=config.CONTACT_EMAIL, resume_path=resume_path or config.RESUME_PATH,
+                   transcript_path=transcript_path or config.TRANSCRIPT_PATH)
+    if not skills:
+        warnings.append("No skills found. Add them on the Profile page.")
+    if not json.loads(profile["research_interests"]):
+        warnings.append("No research interests found. Add them on the Profile page, or matching has little to go on.")
+    return profile, warnings
+
+
+def save_profile(profile):
+    """Create the student profile, or update the existing one. Returns its id."""
+    from database import get_latest_student_profile, insert_student_profile, update_student_profile
+    existing = get_latest_student_profile()
+    if existing:
+        update_student_profile(existing["id"], **profile)
+        return existing["id"]
+    return insert_student_profile(profile)

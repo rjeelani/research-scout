@@ -26,30 +26,10 @@ def schedule_initial_followup(investigator_id, date_sent, interval_days=7, max_f
     conn.close()
 
 
-def schedule_next_followup(investigator_id, interval_days=7, max_followups=2):
-    """Advance the follow-up schedule after one has been sent.
-
-    Assumes followup_count was already incremented for this send. When the new
-    count reaches max_followups, the schedule is ended (NULL).
-    """
+def get_due_followups():
+    """PIs whose next follow-up date has arrived and who have not replied."""
     conn = get_connection()
-    cursor = conn.cursor()
-    cursor.execute("""
-        UPDATE pipeline_status
-        SET next_followup_date = CASE
-            WHEN followup_count >= ? THEN NULL
-            ELSE date('now', '+' || ? || ' days')
-        END
-        WHERE investigator_id = ?
-    """, (max_followups, interval_days, investigator_id))
-    conn.commit()
-    conn.close()
-
-
-def get_due_followups(claim=False):
-    conn = get_connection()
-    cursor = conn.cursor()
-    cursor.execute("""
+    rows = conn.execute("""
         SELECT i.id, i.name, i.email, i.department, i.institution_id,
                i.keywords, i.research_summary, i.title,
                p.date_contacted, p.followup_count, p.next_followup_date, p.replied,
@@ -61,21 +41,8 @@ def get_due_followups(claim=False):
           AND p.next_followup_date <= ?
           AND (p.replied = 0 OR p.replied IS NULL)
           AND p.status = 'contacted'
-          AND (p.followup_sending IS NULL OR p.followup_sending = 0)
         ORDER BY p.next_followup_date ASC
-    """, (date.today().isoformat(),))
-    rows = cursor.fetchall()
-
-    if rows and claim:
-        inv_ids = [r["id"] for r in rows]
-        placeholders = ",".join("?" * len(inv_ids))
-        cursor.execute(f"""
-            UPDATE pipeline_status
-            SET followup_sending = 1
-            WHERE investigator_id IN ({placeholders})
-        """, inv_ids)
-        conn.commit()
-
+    """, (date.today().isoformat(),)).fetchall()
     conn.close()
     return [dict(r) for r in rows]
 
@@ -106,10 +73,12 @@ def get_followup_status(investigator_id):
 
 def mark_replied(investigator_id):
     conn = get_connection()
-    cursor = conn.cursor()
-    cursor.execute("""
+    conn.execute("INSERT OR IGNORE INTO pipeline_status (investigator_id, status) VALUES (?, 'contacted')",
+                 (investigator_id,))
+    conn.execute("""
         UPDATE pipeline_status
-        SET replied = 1, next_followup_date = NULL, followup_sending = 0
+        SET replied = 1, next_followup_date = NULL,
+            status = CASE WHEN status = 'rejected' THEN status ELSE 'replied' END
         WHERE investigator_id = ?
     """, (investigator_id,))
     conn.commit()
@@ -121,19 +90,7 @@ def cancel_followups(investigator_id):
     cursor = conn.cursor()
     cursor.execute("""
         UPDATE pipeline_status
-        SET next_followup_date = NULL, followup_sending = 0
-        WHERE investigator_id = ?
-    """, (investigator_id,))
-    conn.commit()
-    conn.close()
-
-
-def clear_followup_sending(investigator_id):
-    conn = get_connection()
-    cursor = conn.cursor()
-    cursor.execute("""
-        UPDATE pipeline_status
-        SET followup_sending = 0
+        SET next_followup_date = NULL
         WHERE investigator_id = ?
     """, (investigator_id,))
     conn.commit()

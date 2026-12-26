@@ -1,9 +1,12 @@
 import re
+import socket
+import unicodedata
 import time
 import logging
 import requests
+import urllib3.util.connection
 from urllib.parse import urljoin
-from typing import Optional, List
+from typing import Optional
 
 logger = logging.getLogger(__name__)
 
@@ -29,6 +32,10 @@ def is_research_stream(title: str) -> bool:
     if any(k in t for k in ["professor", "scientist", "investigator", "chair"]):
         return True
     return True
+
+
+# Some U of T sites publish an IPv6 address that never answers, which costs 20 seconds a page.
+urllib3.util.connection.allowed_gai_family = lambda: socket.AF_INET
 
 
 def safe_request(url: str, timeout: int = DEFAULT_TIMEOUT, retries: int = MAX_RETRIES) -> Optional[str]:
@@ -124,3 +131,110 @@ def make_absolute(base_url, relative_url):
     if relative_url.startswith("http"):
         return relative_url
     return urljoin(base_url, relative_url)
+
+
+EMAIL_RE = re.compile(r"[a-zA-Z0-9._%+-]+@[a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)*\.[a-zA-Z]{2,}")
+
+GENERIC_MAILBOX = re.compile(
+    r"^(?:no-?reply|do-?not-?reply|webmaster|postmaster|abuse|admin\w*|info\w*|support|help\w*|contact\w*|office\w*|"
+    r"reception|communications?|media|news|events|hr|careers?|jobs|chair\w*|grad\w*|undergrad\w*|student\w*|"
+    r"registrar|library|privacy|accessibility|web|feedback|donat\w*|foundation|research|"
+    r"(?:[a-z]+[._-])?(?:info|office|admin|chair|dept|department|undergrad|grad|reception|webmaster))$", re.I)
+
+_RANK = {"exact": 3, "initials": 2, "partial": 1}
+
+
+def _plain(text):
+    text = unicodedata.normalize("NFKD", text or "")
+    return "".join(c for c in text if not unicodedata.combining(c)).lower()
+
+
+_DEGREES = {"phd", "md", "msc", "ma", "bsc", "mph", "frcpc", "frcsc", "frsc", "dphil", "scd", "rn", "mba", "jr", "sr"}
+
+
+def _is_degree(text):
+    words = [re.sub(r"[^a-z]", "", w) for w in _plain(text).split()]
+    return bool(words) and words[0] in _DEGREES
+
+
+def normalize_name(name):
+    """Turn a scraped label into "First Last". Returns '' when it is not a person's name."""
+    name = re.sub(r"[\u200b\u200e\ufeff]", "", name or "")
+    name = re.sub(r"\([^)]*\)", " ", name)
+    name = re.sub(r"^(?:\s*email\b[:\s]*)+", "", name, flags=re.I)
+    name = re.sub(r"^\s*(?:dr|prof|professor)\.?\s+", "", " ".join(name.split()), flags=re.I)
+    pieces = [p.strip() for p in name.split(",") if p.strip()]
+    if len(pieces) > 1 and not _is_degree(pieces[1]):
+        name = f"{pieces[1]} {pieces[0]}"  # "Abbey, Susan E"
+    else:
+        name = pieces[0] if pieces else ""
+    words = name.split()
+    while len(words) > 2 and _is_degree(words[-1]):
+        words.pop()
+    if re.search(r"(?i)professor|director|programs?\b", name) or len(name) > 50:
+        return ""  # a job title stuck to the name
+    if not 2 <= len(words) <= 6 or re.search(r"[\d:?!@/&|\"]", name):
+        return ""
+    if not (words[0][0].isupper() and words[-1][0].isalpha()):
+        return ""
+    return " ".join(words)
+
+
+def name_parts(name):
+    """(first, last) in plain lowercase letters, ignoring titles, degrees and initials."""
+    words = _plain(normalize_name(name) or name).replace(",", " ").split()
+    words = [re.sub(r"[^a-z]", "", w) for w in words]
+    words = [w for w in words if w and w not in ("dr", "prof", "professor") and w not in _DEGREES]
+    return (words[0], words[-1]) if len(words) > 1 else ("", words[0] if words else "")
+
+
+def match_email_to_name(name, email):
+    """How well an address fits a name: exact, initials, partial or unverified."""
+    first, last = name_parts(name)
+    raw = _plain(email.split("@")[0])
+    prefix = re.sub(r"[^a-z]", "", raw)
+    if not first or len(last) < 2:
+        return "unverified"
+    if prefix in (first + last, last + first):
+        return "exact"
+    if prefix in (first[0] + last, last + first[0], first[:2] + last, first + last[0]):
+        return "initials"
+    if len(prefix) >= 6 and (first[0] + last).startswith(prefix):
+        return "initials"  # older accounts are cut to eight letters: manderso
+    if len(last) > 3 and last in prefix:
+        return "partial"
+    pieces = [p for p in re.split(r"[^a-z]+", raw) if p]
+    if last in pieces or (len(first) > 3 and first in pieces):
+        return "partial"
+    return "unverified"
+
+
+def pick_email(name, emails):
+    """Choose the address that belongs to this person. Returns (email, quality).
+
+    An address that does not resemble the name is only accepted when it is the
+    single personal address on the page, and it stays marked 'unverified'.
+    """
+    personal = []
+    for email in emails:
+        email = (email or "").strip().strip(".").lower()
+        if EMAIL_RE.fullmatch(email) and not GENERIC_MAILBOX.match(email.split("@")[0]) and email not in personal:
+            personal.append(email)
+    ranked = sorted(personal, key=lambda e: _RANK.get(match_email_to_name(name, e), 0), reverse=True)
+    if ranked and match_email_to_name(name, ranked[0]) != "unverified":
+        return ranked[0], match_email_to_name(name, ranked[0])
+    if len(personal) == 1:
+        return personal[0], "unverified"
+    return "", ""
+
+
+def emails_in_page(soup, text=""):
+    """Every address on a page: mailto links first, then plain text."""
+    found = [a["href"].split(":", 1)[1].split("?")[0] for a in soup.select("a[href^='mailto:' i]")]
+    return found + EMAIL_RE.findall(text or soup.get_text(" "))
+
+
+def has_term(term, text):
+    """Whole-word search, so 'R' does not match every word containing an r."""
+    flags = 0 if len(term) == 1 else re.I
+    return re.search(rf"(?<![\w&]){re.escape(term)}(?![\w&])", text or "", flags) is not None

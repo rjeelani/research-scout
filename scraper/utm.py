@@ -50,8 +50,8 @@ def scrape_utm() -> List[Dict]:
                     if email_el:
                         email = email_el["href"].replace("mailto:", "").split("?")[0].strip().lower()
 
-                    profile_path = name_el.get("href", "")
-                    profile_url = make_absolute(UTM_BASE, profile_path)
+                    link = card.select_one(".people-name a[href]")
+                    profile_url = make_absolute(UTM_BASE, link["href"]) if link else ""
 
                     results.append({
                         "name": name,

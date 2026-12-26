@@ -1,7 +1,6 @@
 """Tests for database.py — CRUD operations."""
 
 import json
-import pytest
 
 
 def _create_institution(conn):

@@ -1,9 +1,6 @@
 """Tests for decision_log module."""
 
 import json
-import pytest
-from datetime import date
-from database import get_connection
 from decision_log import (
     log_decision, log_skipped, log_sent, log_draft, log_followup,
     log_reply_classified, get_recent_decisions, get_decision_summary,

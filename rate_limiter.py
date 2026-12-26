@@ -15,8 +15,9 @@ def _get_limits() -> Tuple[int, int, int]:
     Returns:
         Tuple of (max_emails_per_day, max_emails_per_hour, max_followups_per_pi).
     """
-    from config import MAX_EMAILS_PER_DAY, MAX_EMAILS_PER_HOUR, MAX_FOLLOWUPS_PER_PI
-    return MAX_EMAILS_PER_DAY, MAX_EMAILS_PER_HOUR, MAX_FOLLOWUPS_PER_PI
+    import config
+    from followup_config import get_followup_config
+    return config.MAX_EMAILS_PER_DAY, config.MAX_EMAILS_PER_HOUR, get_followup_config()["max_followups"]
 
 
 def check_rate_limit() -> Tuple[bool, str]:
@@ -37,18 +38,18 @@ def check_rate_limit() -> Tuple[bool, str]:
 
         cursor.execute("""
             SELECT COUNT(*) as count FROM email_events
-            WHERE event_type = 'sent' AND event_date >= ?
+            WHERE event_type IN ('sent', 'test_sent') AND event_date >= ?
         """, (day_start.isoformat(),))
         day_count = cursor.fetchone()["count"]
 
         cursor.execute("""
             SELECT COUNT(*) as count FROM email_events
-            WHERE event_type = 'sent' AND event_date >= ?
+            WHERE event_type IN ('sent', 'test_sent') AND event_date >= ?
         """, (hour_start.isoformat(),))
         hour_count = cursor.fetchone()["count"]
 
         cursor.execute("""
-            SELECT COUNT(*) as total,
+            SELECT SUM(CASE WHEN event_type = 'sent' THEN 1 ELSE 0 END) as total,
                    SUM(CASE WHEN event_type = 'bounced' THEN 1 ELSE 0 END) as bounces
             FROM email_events
             WHERE event_date >= ?
@@ -119,7 +120,7 @@ def get_daily_send_count() -> int:
         day_start = datetime.now().replace(hour=0, minute=0, second=0, microsecond=0)
         cursor.execute("""
             SELECT COUNT(*) as count FROM email_events
-            WHERE event_type = 'sent' AND event_date >= ?
+            WHERE event_type IN ('sent', 'test_sent') AND event_date >= ?
         """, (day_start.isoformat(),))
         return cursor.fetchone()["count"]
     except Exception as e:
@@ -137,7 +138,7 @@ def get_hourly_send_count() -> int:
         hour_start = (datetime.now() - timedelta(hours=1)).isoformat()
         cursor.execute("""
             SELECT COUNT(*) as count FROM email_events
-            WHERE event_type = 'sent' AND event_date >= ?
+            WHERE event_type IN ('sent', 'test_sent') AND event_date >= ?
         """, (hour_start,))
         return cursor.fetchone()["count"]
     except Exception as e:
@@ -161,7 +162,7 @@ def get_bounce_rate(days: int = 7) -> float:
     try:
         since = (datetime.now() - timedelta(days=days)).isoformat()
         cursor.execute("""
-            SELECT COUNT(*) as total,
+            SELECT SUM(CASE WHEN event_type = 'sent' THEN 1 ELSE 0 END) as total,
                    SUM(CASE WHEN event_type = 'bounced' THEN 1 ELSE 0 END) as bounces
             FROM email_events
             WHERE event_date >= ?

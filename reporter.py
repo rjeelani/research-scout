@@ -1,7 +1,7 @@
 import logging
 from datetime import datetime, date, timedelta
 from database import get_connection
-from config import CONTACT_NAME, TEST_EMAIL
+import config
 
 logger = logging.getLogger(__name__)
 
@@ -14,7 +14,6 @@ class DailyReporter:
 
         today = date.today().isoformat()
         week_ago = (date.today() - timedelta(days=7)).isoformat()
-        month_ago = (date.today() - timedelta(days=30)).isoformat()
 
         c.execute("SELECT COUNT(*) as cnt FROM investigators")
         total_pis = c.fetchone()["cnt"]
@@ -75,14 +74,14 @@ class DailyReporter:
 
         try:
             from decision_log import get_decision_summary
-            decisions = get_decision_summary()
+            decisions = get_decision_summary(today)
         except Exception:
             decisions = {}
 
         try:
             from auth_manager import AuthManager
             auth = AuthManager()
-            auth_status = "OK" if auth.check_session_health() else "EXPIRED"
+            auth_status = "OK" if auth.check_session_health() else "NOT CONNECTED"
         except Exception:
             auth_status = "Unknown"
 
@@ -105,7 +104,7 @@ class DailyReporter:
             "",
             "REPLIES",
             f"  Replies today:       {replied_today}",
-            f"  Reply rate (today):  {reply_rate_week:.1f}%",
+            f"  Reply rate (week):   {reply_rate_week:.1f}%",
             f"  Reply rate (all):    {reply_rate_all:.1f}%",
             f"  Pending replies:     {pending_replies}",
             "",
@@ -140,17 +139,17 @@ class DailyReporter:
 
         return "\n".join(lines)
 
-    def send_report(self):
-        """Generate and send the daily report."""
-        report = self.generate_report()
+    def send_report(self, report=None):
+        """Email the daily report to yourself."""
+        report = report or self.generate_report()
         logger.info(f"Daily report generated ({len(report)} chars)")
 
         try:
             from email_sender import send_email
             subject = f"Outreach Report — {date.today().isoformat()}"
-            ok, msg = send_email(CONTACT_NAME, TEST_EMAIL, subject, report)
+            ok, msg = send_email(config.CONTACT_NAME, config.TEST_EMAIL, subject, report)
             if ok:
-                logger.info(f"Daily report sent to {TEST_EMAIL}")
+                logger.info(f"Daily report sent to {config.TEST_EMAIL}")
             else:
                 logger.warning(f"Failed to send daily report: {msg}")
             return ok, msg

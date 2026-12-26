@@ -1,7 +1,6 @@
 """Integration test for the full pipeline."""
 
 import json
-import pytest
 
 
 def test_full_pipeline_dry_run(mock_db):
@@ -12,8 +11,8 @@ def test_full_pipeline_dry_run(mock_db):
 
     # Insert a student profile
     cursor.execute(
-        """INSERT INTO student_profiles (name, skills, research_interests, top_courses, projects)
-           VALUES (?, ?, ?, ?, ?)""",
+        """INSERT INTO student_profiles (name, skills, research_interests, top_courses, projects, created_date, updated_date)
+           VALUES (?, ?, ?, ?, ?, '2026-01-01', '2026-01-01')""",
         (
             "Test Student",
             json.dumps(["Python", "R", "machine learning"]),

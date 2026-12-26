@@ -3,6 +3,8 @@
 research-scout — autonomous research email automation.
 
 Usage:
+    python run.py --setup-profile  Read your resume, transcript and .env
+    python run.py --discover       Find PIs in the faculty directories
     python run.py                  Run full pipeline once
     python run.py --daemon         Run continuously on a schedule
     python run.py --enrich         Just enrich PIs with publications
@@ -24,8 +26,6 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from rich.console import Console
 from rich.table import Table
 from rich.panel import Panel
-from rich.text import Text
-from rich.columns import Columns
 from rich import box
 
 console = Console()
@@ -81,7 +81,7 @@ def cmd_enrich_burst(args):
     table.add_row("Total PIs", str(results.get("total", 0)))
     table.add_row("Enriched", f"[green]{results.get('enriched', 0)}[/green]")
     table.add_row("Publications", f"[cyan]{results.get('publications', 0)}[/cyan]")
-    table.add_row("Failed", f"[red]{results.get('failed', 0)}[/red]")
+    table.add_row("Still without papers", str(results.get("without_papers", 0)))
     console.print(table)
 
 
@@ -108,63 +108,7 @@ def cmd_discover_emails(args):
     table.add_column("Count", justify="right")
     table.add_row("PIs checked", str(results.get("checked", 0)))
     table.add_row("Emails found", f"[green]{results.get('found', 0)}[/green]")
-    table.add_row("Verified strategies", str(dict(results.get("strategies", {}))))
-    console.print(table)
-
-
-def cmd_linkedin(args):
-    """Run LinkedIn scraping for industry contacts."""
-    _header()
-    from automation import setup_logging
-    from config import LOG_FILE, LOG_LEVEL
-    setup_logging(LOG_FILE, LOG_LEVEL)
-
-    from database import init_db
-    init_db()
-
-    console.print(f"\n  [bold]Running LinkedIn scraping...[/bold]\n")
-
-    with console.status("[bold cyan]Scraping LinkedIn..."):
-        from linkedin_scraper import LinkedInScraper
-        scraper = LinkedInScraper()
-        results = scraper.scrape_all()
-
-    if results.get("skipped"):
-        _warn(f"LinkedIn scraping skipped: {results['reason']}")
-        return
-
-    table = Table(box=box.ROUNDED, border_style="cyan")
-    table.add_column("Metric", style="bold")
-    table.add_column("Count", justify="right")
-    table.add_row("Queries", str(results.get("queries", 0)))
-    table.add_row("Profiles", str(results.get("profiles", 0)))
-    table.add_row("Emails found", f"[green]{results.get('emails_found', 0)}[/green]")
-    console.print(table)
-
-
-def cmd_hospital_programs(args):
-    """Scrape hospital program coordinators."""
-    _header()
-    from automation import setup_logging
-    from config import LOG_FILE, LOG_LEVEL
-    setup_logging(LOG_FILE, LOG_LEVEL)
-
-    from database import init_db
-    init_db()
-
-    console.print(f"\n  [bold]Scraping hospital programs...[/bold]\n")
-
-    with console.status("[bold cyan]Scraping hospital programs..."):
-        from scraper.hospital_programs_full import HospitalProgramsScraper
-        scraper = HospitalProgramsScraper()
-        results = scraper.scrape_all()
-
-    table = Table(box=box.ROUNDED, border_style="cyan")
-    table.add_column("Metric", style="bold")
-    table.add_column("Count", justify="right")
-    table.add_row("Programs scraped", str(results.get("scraped", 0)))
-    table.add_row("Found", f"[green]{results.get('found', 0)}[/green]")
-    table.add_row("Emails", f"[cyan]{results.get('emails', 0)}[/cyan]")
+    table.add_row("Found by", ", ".join(f"{k}: {v}" for k, v in results.get("strategies", {}).items()) or "-")
     console.print(table)
 
 
@@ -178,7 +122,7 @@ def cmd_report(args):
     from database import init_db
     init_db()
 
-    console.print(f"\n  [bold]Generating daily report...[/bold]\n")
+    console.print("\n  [bold]Generating daily report...[/bold]\n")
 
     from reporter import DailyReporter
     reporter = DailyReporter()
@@ -188,8 +132,8 @@ def cmd_report(args):
 
     if not args.dry_run:
         with console.status("[bold cyan]Sending report..."):
-            reporter.send_report(report)
-        _success("Report sent")
+            ok, message = reporter.send_report(report)
+        _success("Report sent") if ok else _error(f"Report not sent: {message}")
 
 
 def cmd_decision_log(args):
@@ -214,10 +158,10 @@ def cmd_decision_log(args):
     table.add_column("Reason")
 
     action_colors = {
-        "sent": "green",
-        "skipped": "yellow",
-        "drafted": "cyan",
-        "failed": "red",
+        "send": "green",
+        "skip": "yellow",
+        "draft": "cyan",
+        "followup": "green",
         "reply_classified": "blue",
     }
 
@@ -235,7 +179,7 @@ def cmd_decision_log(args):
 
 
 def cmd_auth_check(args):
-    """Check Outlook session health."""
+    """Check whether the email account is connected."""
     _header()
     from database import init_db
     init_db()
@@ -252,7 +196,6 @@ def cmd_auth_check(args):
     table.add_row("Session valid", f"[{color}]{status['session_valid']}[/{color}]")
     table.add_row("Reauth pending", f"[yellow]{status['reauth_pending']}[/yellow]")
     table.add_row("Last check", status["last_check"] or "Never")
-    table.add_row("Token age", f"{status.get('token_age_hours', 'N/A')}h" if status.get('token_age_hours') else "N/A")
 
     console.print(table)
 
@@ -264,7 +207,7 @@ def cmd_setup_gmail(args):
     import gmail_sender
 
     creds_path, token_path = gmail_sender._get_paths()
-    console.print(f"\n  [bold]Gmail OAuth Setup[/bold]\n")
+    console.print("\n  [bold]Gmail OAuth Setup[/bold]\n")
     console.print(f"  Credentials: {creds_path}")
     console.print(f"  Token:       {token_path}")
 
@@ -315,26 +258,53 @@ def cmd_import_sent(args):
 
 
 def cmd_watchdog(args):
-    """Start watchdog to monitor daemon."""
-    _header()
-    from config import DATA_DIR
-
-    pid_file = os.path.join(DATA_DIR, "daemon.pid")
-    if not os.path.exists(pid_file):
-        _error("No daemon PID file found. Start daemon first with: python run.py --daemon")
-        return
-
-    with open(pid_file) as f:
-        pid = f.read().strip()
-
-    console.print(f"\n  [bold]Monitoring daemon PID [cyan]{pid}[/cyan]...[/bold]\n")
-    console.print("  [dim]Press Ctrl+C to stop[/dim]\n")
-
+    """Keep the daemon running, restarting it if it stops."""
     import subprocess
+    _header()
+    here = os.path.dirname(os.path.abspath(__file__))
+    console.print("  [dim]Press Ctrl+C to stop[/dim]\n")
     try:
-        subprocess.run(["powershell", "-ExecutionPolicy", "Bypass", "-File", "watchdog.ps1", str(pid)])
+        subprocess.run(["powershell", "-ExecutionPolicy", "Bypass", "-File", os.path.join(here, "watchdog.ps1"),
+                        "-Python", sys.executable], cwd=here)
     except KeyboardInterrupt:
         _info("Watchdog stopped")
+
+
+def cmd_setup_profile(args):
+    """Build the student profile from the resume, transcript and .env."""
+    _header()
+    from database import init_db
+    init_db()
+    from student_analyzer import build_profile, save_profile
+    profile, warnings = build_profile()
+    save_profile(profile)
+    _success(f"Profile saved for {profile['name']}")
+    _info(f"Skills: {', '.join(json.loads(profile['skills'])) or 'none'}")
+    _info(f"Interests: {', '.join(i['topic'] for i in json.loads(profile['research_interests'])) or 'none'}")
+    for warning in warnings:
+        _warn(warning)
+
+
+def cmd_discover(args):
+    """Scrape the faculty and hospital directories."""
+    _header()
+    from automation import setup_logging
+    from config import LOG_FILE, LOG_LEVEL
+    setup_logging(LOG_FILE, LOG_LEVEL)
+    from scraper import run_discovery
+    from jobs import Search
+
+    def progress(message, share):
+        _info(message)
+        search.report(message, share)
+
+    try:
+        with Search("discover") as search:
+            total = run_discovery(progress_callback=progress)
+    except RuntimeError as e:
+        _error(str(e))
+        return
+    _success(f"{total} PIs in the database")
 
 
 def cmd_run(args):
@@ -387,182 +357,106 @@ def cmd_enrich(args):
 
     from orchestrator import enrich_pis
 
-    with console.status("[bold cyan]Running enrichment..."):
-        results = enrich_pis(batch_size=batch)
+    from jobs import Search
+    try:
+        with Search("enrich") as search, console.status("[bold cyan]Running enrichment..."):
+            results = enrich_pis(batch_size=batch, progress=search.report)
+    except RuntimeError as e:
+        _error(str(e))
+        return
 
     table = Table(box=box.ROUNDED, border_style="cyan")
     table.add_column("Source", style="bold")
     table.add_column("Enriched", justify="right", style="green")
+    table.add_row("Linked to your interests", str(results["interests"]))
     table.add_row("PubMed", str(results["pubmed"]))
     table.add_row("Profiles", str(results["profiles"]))
     table.add_row("Availability", str(results["availability"]))
-    table.add_row("Total", str(sum(results.values())), style="bold")
     console.print(table)
+
+
+def _confirm_and_send(draft_ids, args, single=False):
+    """Show exactly what will go out, ask, then send."""
+    import config
+    from database import get_email_draft
+    from sending import global_block, needs_individual_review, recipient_block, send_draft, send_many
+
+    if not draft_ids:
+        _warn("Nothing is waiting to be sent.")
+        return
+    reason = global_block()
+    preview_only = args.dry_run or bool(reason)
+    table = Table(box=box.ROUNDED, border_style="cyan")
+    for column in ("ID", "To", "Address", "Subject", "Check"):
+        table.add_column(column)
+    ready = []
+    for draft_id in draft_ids:
+        draft = get_email_draft(draft_id)
+        problem = recipient_block(draft, force=args.force) or ("" if single else needs_individual_review(draft))
+        if not problem:
+            ready.append(draft_id)
+        table.add_row(str(draft_id), draft["recipient_name"] or "", draft["recipient_email"] or "",
+                      draft["subject"] or "", f"[yellow]{problem}[/yellow]" if problem else "[green]Ready[/green]")
+    console.print(table)
+    if preview_only:
+        _warn(reason or "Preview only (--dry-run). Nothing was sent.")
+        return
+    if not ready:
+        return
+    if single and needs_individual_review(get_email_draft(ready[0])):
+        _warn(needs_individual_review(get_email_draft(ready[0])))
+    if not args.yes:
+        target = f"{config.TEST_EMAIL} (test mode)" if config.TEST_MODE else f"{len(ready)} professor(s)"
+        if console.input(f"\n  Send {len(ready)} email(s) to {target}? Type [bold]yes[/bold]: ").strip().lower() != "yes":
+            _info("Nothing was sent.")
+            return
+    if single:
+        results = {ready[0]: send_draft(ready[0], sent_by="cli", force=args.force)}
+    else:
+        results = send_many(ready, sent_by="cli", force=args.force)
+    for draft_id, outcome in results.items():
+        (_success if outcome.ok else _error)(f"#{draft_id}: {outcome.message}")
+    console.print(f"\n  [bold]{sum(r.ok for r in results.values())} of {len(ready)} sent[/bold]\n")
 
 
 def cmd_send(args):
-    """Send pending draft emails — delegates to orchestrator safety path."""
+    """Review and send waiting first emails."""
     _header()
     from automation import setup_logging
     from config import LOG_FILE, LOG_LEVEL
     setup_logging(LOG_FILE, LOG_LEVEL)
-
-    from database import init_db
+    from database import get_email_draft, get_email_drafts, init_db
     init_db()
-
-    from orchestrator import _auto_send_draft, _is_kill_switch_active, _is_in_human_approval_queue, _check_session_before_send
-    from rate_limiter import check_rate_limit
-    from database import get_connection, get_investigator
-
-    if _is_kill_switch_active():
-        _error("Kill-switch active. Remove data/kill_switch to resume.")
-        return
-
-    if _is_in_human_approval_queue():
-        _warn("In human-approval queue — proceeding with manual send")
-
-    if not _check_session_before_send():
-        from config import SAFE_MODE
-        if SAFE_MODE:
-            _warn("Session check failed — will attempt send via browser (you may need to log in)")
-        else:
-            _error("Session invalid — reauth needed.")
-            return
-
-    conn = get_connection()
-    c = conn.cursor()
-
     if args.draft_id:
-        c.execute(
-            """SELECT ed.id, ed.recipient_name, ed.recipient_email, ed.subject,
-                      ed.draft_text, ed.email_source, ed.confidence_score,
-                      p.investigator_id
-               FROM email_drafts ed
-               LEFT JOIN pipeline_status p ON ed.recipient_id = p.investigator_id
-               WHERE ed.id = ? AND ed.status = 'draft'""",
-            (args.draft_id,),
-        )
+        ids = [args.draft_id] if get_email_draft(args.draft_id) else []
     else:
-        c.execute(
-            """SELECT ed.id, ed.recipient_name, ed.recipient_email, ed.subject,
-                      ed.draft_text, ed.email_source, ed.confidence_score,
-                      p.investigator_id
-               FROM email_drafts ed
-               LEFT JOIN pipeline_status p ON ed.recipient_id = p.investigator_id
-               WHERE ed.status = 'draft' LIMIT ?""",
-            (args.limit,),
-        )
-    drafts = c.fetchall()
-    conn.close()
-
-    if not drafts:
-        _warn("No pending drafts.")
-        return
-
-    console.print(f"\n  [bold]Sending [cyan]{len(drafts)}[/cyan] drafts (via safe path)...[/bold]\n")
-
-    table = Table(box=box.ROUNDED, border_style="cyan")
-    table.add_column("#", style="dim", width=3)
-    table.add_column("Recipient", style="bold")
-    table.add_column("Email")
-    table.add_column("Source", style="dim")
-    table.add_column("Status", justify="center")
-
-    sent = 0
-    for i, draft in enumerate(drafts, 1):
-        rate_ok, rate_msg = check_rate_limit()
-        if not rate_ok:
-            _warn(f"Rate limit reached: {rate_msg}")
-            break
-
-        email_source = draft["email_source"] or ""
-        if not args.force and email_source in ("institutional_pattern", "personal_or_non_academic"):
-            table.add_row(str(i), draft["recipient_name"], draft["recipient_email"],
-                         f"[dim]{email_source}[/dim]", "[yellow]Skipped (unverified)[/yellow]")
-            continue
-
-        from email_discovery import _is_institutional_email
-        if not args.force and not _is_institutional_email(draft["recipient_email"]):
-            table.add_row(str(i), draft["recipient_name"], draft["recipient_email"],
-                         f"[dim]{email_source}[/dim]", "[yellow]Skipped (non-institutional)[/yellow]")
-            continue
-
-        draft_confidence = draft["confidence_score"] or 0
-        if not args.force and draft_confidence < 0.55:
-            table.add_row(str(i), draft["recipient_name"], draft["recipient_email"],
-                         f"[dim]{email_source}[/dim]", f"[yellow]Skipped (confidence {draft_confidence:.2f} < 0.55)[/yellow]")
-            continue
-
-        from database import claim_draft_for_sending, mark_draft_sent, mark_draft_failed
-        claimed = claim_draft_for_sending(draft["id"], sent_by="cmd_send")
-        if not claimed:
-            table.add_row(str(i), draft["recipient_name"], draft["recipient_email"],
-                         f"[dim]{email_source}[/dim]", "[yellow]Already claimed[/yellow]")
-            continue
-
-        from email_sender import send_email
-        from config import RESUME_PATH, TRANSCRIPT_PATH
-        attachments = [p for p in [RESUME_PATH, TRANSCRIPT_PATH] if os.path.isfile(p)]
-
-        ok, msg = send_email(draft["recipient_name"], draft["recipient_email"], draft["subject"], draft["draft_text"], attachments=attachments)
-
-        inv_id = draft["investigator_id"]
-
-        if ok:
-            mark_draft_sent(draft["id"])
-
-            if inv_id:
-                from database import update_pipeline_status, log_email_event, init_pipeline_status
-                from datetime import date
-                init_pipeline_status(inv_id)
-                update_pipeline_status(inv_id, "contacted", date_contacted=date.today().isoformat())
-                log_email_event(inv_id, "sent", metadata={"draft_id": draft["id"], "subject": draft["subject"], "sent_by": "cmd_send"})
-
-                from followup_scheduler import schedule_initial_followup
-                from config import FOLLOWUP_INTERVAL_DAYS, FOLLOWUP_MAX
-                schedule_initial_followup(inv_id, date.today().isoformat(), FOLLOWUP_INTERVAL_DAYS, FOLLOWUP_MAX)
-
-            table.add_row(str(i), draft["recipient_name"], draft["recipient_email"],
-                         f"[dim]{email_source}[/dim]", "[green]Sent[/green]")
-            sent += 1
-        else:
-            mark_draft_failed(draft["id"])
-
-            if inv_id:
-                from database import log_email_event, init_pipeline_status
-                init_pipeline_status(inv_id)
-                log_email_event(inv_id, "send_failed", metadata={"draft_id": draft["id"], "subject": draft["subject"], "error": msg, "sent_by": "cmd_send"})
-
-            table.add_row(str(i), draft["recipient_name"], draft["recipient_email"],
-                         f"[dim]{email_source}[/dim]", f"[red]Failed: {msg[:30]}[/red]")
-
-    console.print(table)
-    console.print(f"\n  [bold]Result: [green]{sent}[/green] sent / [red]{len(drafts) - sent}[/red] skipped/failed[/bold]\n")
+        waiting = [d for d in get_email_drafts("draft") if not d["followup_number"]]
+        waiting.sort(key=lambda d: d["confidence_score"] or 0, reverse=True)
+        ids = [d["id"] for d in waiting[:args.limit]]
+    _confirm_and_send(ids, args, single=bool(args.draft_id))
 
 
 def cmd_followups(args):
-    """Send due follow-up emails."""
+    """Review and send due follow-ups."""
     _header()
     from automation import setup_logging
     from config import LOG_FILE, LOG_LEVEL
     setup_logging(LOG_FILE, LOG_LEVEL)
-
     from database import init_db
     init_db()
-
-    from orchestrator import process_followups
-
-    with console.status("[bold cyan]Processing follow-ups..."):
-        results = process_followups()
-
-    table = Table(box=box.ROUNDED, border_style="cyan")
-    table.add_column("Metric", style="bold")
-    table.add_column("Count", justify="right")
-    table.add_row("Due", str(results["total_due"]))
-    table.add_row("Sent", f"[green]{results['sent']}[/green]")
-    table.add_row("Skipped", f"[yellow]{results['skipped']}[/yellow]")
-    table.add_row("Failed", f"[red]{results['failed']}[/red]")
-    console.print(table)
+    from followup_scheduler import get_due_followups
+    from followup_sender import prepare_followup
+    from orchestrator import check_replies
+    if not check_replies()[1]:
+        _warn("Your inbox could not be checked for replies. Make sure none of these people already answered.")
+    ids = []
+    for inv in get_due_followups()[:args.limit]:
+        draft_id, message = prepare_followup(inv["id"])
+        if draft_id:
+            ids.append(draft_id)
+        else:
+            _info(f"{inv['name']}: {message}")
+    _confirm_and_send(ids, args)
 
 
 def cmd_replies(args):
@@ -578,8 +472,10 @@ def cmd_replies(args):
     from orchestrator import check_replies
 
     with console.status("[bold cyan]Checking for replies..."):
-        replies = check_replies()
+        replies, complete = check_replies()
 
+    if not complete:
+        _warn("Your inbox could not be fully checked. Replies are read from Gmail only, once it is connected.")
     if not replies:
         _info("No new replies found.")
         return
@@ -612,7 +508,6 @@ def cmd_status(args):
     from database import init_db
     init_db()
 
-    from automation import get_status
     from orchestrator import get_orchestrator_status
     from rate_limiter import get_daily_send_count, get_hourly_send_count
 
@@ -630,6 +525,7 @@ def cmd_status(args):
     metrics.add_row("[green]Replied[/green]", str(status["replied"]))
     metrics.add_row("[yellow]Pending drafts[/yellow]", str(status["pending_drafts"]))
     metrics.add_row("[red]Failed[/red]", str(status["failed_emails"]))
+    metrics.add_row("[red]Check whether sent[/red]", str(status["needs_review"]))
     metrics.add_row("", "")
     metrics.add_row("[bold]Conversion rate[/bold]", f"[bold]{status['conversion_rate']}%[/bold]")
 
@@ -678,10 +574,10 @@ def cmd_test(args):
 
     console.print(f"\n  [bold]Sending test email to [cyan]{TEST_EMAIL}[/cyan]...[/bold]\n")
 
-    from browser_email import send_email
-    from config import RESUME_PATH, TRANSCRIPT_PATH
+    from config import get_attachments
+    from email_sender import send_email
 
-    attachments = [p for p in [RESUME_PATH, TRANSCRIPT_PATH] if os.path.isfile(p)]
+    attachments = get_attachments()
 
     subject = "Research Scout - Test Email"
     body = (
@@ -692,7 +588,7 @@ def cmd_test(args):
     )
 
     with console.status("[bold cyan]Sending..."):
-        ok, msg = send_email(TEST_EMAIL, subject, body, attachments=attachments)
+        ok, msg = send_email(CONTACT_NAME, TEST_EMAIL, subject, body, attachments=attachments)
 
     if ok:
         _success(f"Test email sent to {TEST_EMAIL}")
@@ -757,7 +653,8 @@ def _print_results(results):
     followups = results.get("followups", {})
     if followups.get("total_due", 0) > 0:
         console.print(
-            f"  [bold]Follow-ups:[/bold] [green]{followups['sent']}[/green] sent / {followups['total_due']} due"
+            f"  [bold]Follow-ups:[/bold] {followups['total_due']} due, [green]{followups['sent']}[/green] sent, "
+            f"{followups.get('drafts', 0)} waiting for you"
         )
     else:
         _info("No follow-ups due")
@@ -772,7 +669,9 @@ def _print_results(results):
 
     # Generation
     gen = results.get("generation", {})
-    if gen:
+    if gen.get("error"):
+        _error(f"No drafts written: {gen['error']}")
+    elif gen:
         table = Table(box=box.ROUNDED, border_style="cyan", title="Email Generation")
         table.add_column("Metric", style="bold")
         table.add_column("Count", justify="right")
@@ -782,6 +681,10 @@ def _print_results(results):
         table.add_row("Failed", f"[red]{gen.get('failed', 0)}[/red]")
         table.add_row("Skipped", str(gen.get("skipped", 0)))
         console.print(table)
+        if gen.get("sending_blocked"):
+            _info(f"Not sending automatically: {gen['sending_blocked']}")
+        if gen.get("drafts"):
+            _info("Review the drafts in the dashboard, or run: python run.py --send --dry-run")
     elif not replies and followups.get("total_due", 0) == 0 and total == 0:
         _info("Nothing to do this cycle")
 
@@ -790,7 +693,7 @@ def _print_results(results):
 
 def main():
     parser = argparse.ArgumentParser(
-        description="[bold cyan]Research Scout[/bold cyan] - autonomous research email automation",
+        description="Research Scout - find labs, draft emails, send them safely",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog=(
             "Examples:\n"
@@ -809,7 +712,7 @@ def main():
     parser.add_argument("--enrich", action="store_true", help="Enrich PIs with publications")
     parser.add_argument("--batch", type=int, default=None, help="Batch size for enrichment")
     parser.add_argument("--send", action="store_true", help="Send pending draft emails")
-    parser.add_argument("--force", action="store_true", help="Bypass institutional email and confidence gates (for testing)")
+    parser.add_argument("--force", action="store_true", help="Allow addresses outside the known university and hospital list")
     parser.add_argument("--draft-id", type=int, default=None, help="Send a specific draft by ID")
     parser.add_argument("--limit", type=int, default=10, help="Max emails to send")
     parser.add_argument("--followups", action="store_true", help="Send due follow-ups")
@@ -817,14 +720,15 @@ def main():
     parser.add_argument("--status", action="store_true", help="Show pipeline status")
     parser.add_argument("--test", action="store_true", help="Send test email")
     parser.add_argument("--config", action="store_true", help="Show current config")
-    parser.add_argument("--dry-run", action="store_true", help="Dry run mode")
+    parser.add_argument("--dry-run", action="store_true", help="With --send, --followups or --report: show, do not send")
+    parser.add_argument("--yes", action="store_true", help="Skip the confirmation question when sending")
+    parser.add_argument("--discover", action="store_true", help="Scrape faculty and hospital directories")
+    parser.add_argument("--setup-profile", action="store_true", help="Build your profile from your resume and .env")
     parser.add_argument("--enrich-burst", action="store_true", help="Run PubMed burst enrichment")
     parser.add_argument("--discover-emails", action="store_true", help="Discover emails for PIs")
-    parser.add_argument("--linkedin", action="store_true", help="Scrape LinkedIn for industry contacts")
-    parser.add_argument("--hospital-programs", action="store_true", help="Scrape hospital programs")
     parser.add_argument("--report", action="store_true", help="Generate and send daily report")
     parser.add_argument("--decision-log", action="store_true", help="Show recent decisions")
-    parser.add_argument("--auth-check", action="store_true", help="Check Outlook session health")
+    parser.add_argument("--auth-check", action="store_true", help="Check whether your email account is connected")
     parser.add_argument("--setup-gmail", action="store_true", help="One-time Gmail OAuth setup")
     parser.add_argument("--import-sent", type=str, metavar="CSV_FILE", help="Import sent emails CSV to mark PIs as contacted")
     parser.add_argument("--watchdog", action="store_true", help="Start watchdog monitor")
@@ -833,14 +737,14 @@ def main():
 
     if args.daemon:
         cmd_daemon(args)
+    elif args.setup_profile:
+        cmd_setup_profile(args)
+    elif args.discover:
+        cmd_discover(args)
     elif args.enrich_burst:
         cmd_enrich_burst(args)
     elif args.discover_emails:
         cmd_discover_emails(args)
-    elif args.linkedin:
-        cmd_linkedin(args)
-    elif args.hospital_programs:
-        cmd_hospital_programs(args)
     elif args.report:
         cmd_report(args)
     elif args.decision_log:

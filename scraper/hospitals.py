@@ -1,4 +1,9 @@
+import json
+import logging
+
 from scraper.playwright_base import PlaywrightScraper
+
+logger = logging.getLogger(__name__)
 
 
 HOSPITAL_TARGETS = [
@@ -7,8 +12,14 @@ HOSPITAL_TARGETS = [
         "listing_url": "https://research.sunnybrook.ca/researchers/",
         "type": "cards",
         "card_selector": ".ajax-library__results--sb_researcher__card",
-        "name_selector": "h3, h4, .title",
+        "name_selector": '[class*="name-title"] a',
         "profile_link_selector": 'a[href*="/researchers/"]',
+        "next_js": """() => {
+            const next = document.querySelector('button.ajax-library__paginate--next');
+            if (!next || next.disabled) return false;
+            next.click();
+            return true;
+        }""",
     },
     {
         "name": "UHN",
@@ -19,35 +30,45 @@ HOSPITAL_TARGETS = [
         "name": "SickKids",
         "listing_url": "https://www.sickkids.ca/en/research/researchers/",
         "type": "cards",
-        "card_selector": ".card",
-        "name_selector": ".card-title, h3",
-        "profile_link_selector": 'a.card-link, a[href*="/research/"]',
+        "card_selector": 'a[href*="/en/staff/"]',  # each researcher is a plain link; cards here are news
+        "name_selector": "",
+        "profile_link_selector": "",
+        "next_js": """() => {
+            const pages = [...document.querySelectorAll('button.page')].filter(b => /^\\d+$/.test(b.textContent.trim()));
+            const current = pages.find(b => b.classList.contains('active'));
+            const next = current && pages.find(b => +b.textContent === +current.textContent + 1);
+            if (!next) return false;
+            next.click();
+            return true;
+        }""",
     },
 ]
 
 
 def _scrape_hospital_cards(pw, dept):
     """Generic card-based hospital researcher listing."""
-    data = pw.evaluate(dept["listing_url"], f"""
+    selectors = json.dumps([dept["card_selector"], dept["name_selector"], dept["profile_link_selector"]])
+    data = pw.evaluate_all(dept["listing_url"], f"""
         () => {{
-            const cards = document.querySelectorAll('{dept["card_selector"]}');
+            const [cardSel, nameSel, linkSel] = {selectors};
+            const cards = document.querySelectorAll(cardSel);
             const results = [];
             const seen = new Set();
             cards.forEach(card => {{
-                const nameEl = card.querySelector('{dept["name_selector"]}');
+                const nameEl = nameSel ? card.querySelector(nameSel) : card;
                 if (!nameEl) return;
                 const name = nameEl.textContent.trim();
                 if (!name || name.length < 3 || seen.has(name)) return;
                 seen.add(name);
 
-                const link = card.querySelector('{dept["profile_link_selector"]}');
+                const link = linkSel ? card.querySelector(linkSel) : card;
                 const url = link ? link.href : '';
 
                 results.push({{ name, url }});
             }});
             return results;
         }}
-    """)
+    """, key="name", next_js=dept["next_js"])
     if not data:
         return []
 
@@ -124,9 +145,9 @@ def scrape_hospitals():
                     results = _scrape_hospital_cards(pw, dept)
                 else:
                     results = []
-                print(f"  Hospital {dept['name']}: {len(results)} PIs")
+                logger.info("Hospital %s: %s PIs", dept["name"], len(results))
             except Exception as e:
-                print(f"  Hospital {dept['name']}: ERROR - {e}")
+                logger.error("Hospital %s failed: %s", dept["name"], e)
                 results = []
             all_results.extend(results)
 

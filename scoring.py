@@ -3,7 +3,6 @@ import json
 import logging
 from datetime import date
 from typing import Tuple, List, Dict, Optional
-from config import BIO_MATH_KEYWORDS
 
 logger = logging.getLogger(__name__)
 
@@ -223,43 +222,3 @@ def score_investigator(
     return min(100, total), breakdown, "; ".join(explanation_parts), matched_keywords
 
 
-def score_investigator_legacy(
-    name: str,
-    title: Optional[str],
-    department: Optional[str],
-    keywords_str: str,
-    research_summary: str,
-    publications: Optional[List[Dict]],
-) -> Tuple[float, List[str]]:
-    """Legacy scoring function (kept for backward compatibility).
-
-    Uses a simpler keyword-matching approach without weighted scoring.
-    """
-    text = " ".join(filter(None, [
-        title or "", department or "", keywords_str or "", research_summary or "",
-        " ".join(p.get("title", "") for p in (publications or []) if p.get("title")),
-    ])).lower()
-
-    matched: List[str] = []
-    for kw in BIO_MATH_KEYWORDS:
-        if len(kw) > 2 and re.search(re.escape(kw.lower()), text):
-            matched.append(kw)
-
-    keyword_score = len(matched) / max(len(BIO_MATH_KEYWORDS), 1) * 60
-
-    title_bonus = 0
-    if title and any(t in title.lower() for t in ["professor", "scientist", "investigator", "chair"]):
-        title_bonus = 5
-
-    recent = sum(1 for p in publications if p.get("year", 0) >= 2022) if publications else 0
-    pub_score = min(15, recent * 2)
-
-    dept_lower = (department or "").lower()
-    if any(t in dept_lower for t in ["computer", "math", "statistic", "biostatistic", "bioinformatic"]):
-        dept_bonus = 10
-    elif any(t in dept_lower for t in ["biology", "molecular", "genetic", "neuroscien", "pharmacol"]):
-        dept_bonus = 5
-    else:
-        dept_bonus = 0
-
-    return min(90, keyword_score + title_bonus + pub_score + dept_bonus), matched

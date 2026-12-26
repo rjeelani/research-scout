@@ -1,6 +1,6 @@
 import json
 import logging
-from datetime import datetime, date
+from datetime import datetime
 from database import get_connection
 
 logger = logging.getLogger(__name__)
@@ -59,7 +59,7 @@ def get_recent_decisions(limit=50):
         cursor.execute("""
             SELECT *
             FROM decision_log
-            ORDER BY created_at DESC
+            ORDER BY id DESC
             LIMIT ?
         """, (limit,))
         rows = cursor.fetchall()
@@ -78,7 +78,7 @@ def get_decision_summary(target_date=None):
             cursor.execute("""
                 SELECT action, COUNT(*) as count
                 FROM decision_log
-                WHERE DATE(created_at) = ?
+                WHERE substr(timestamp, 1, 10) = ?
                 GROUP BY action
             """, (target_date,))
         else:

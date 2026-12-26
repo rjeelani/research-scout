@@ -1,6 +1,5 @@
 """Tests for followup scheduling and generation."""
 import json
-import pytest
 
 
 def _create_investigator(conn):
@@ -93,7 +92,6 @@ def test_generate_followup_mentions_professor(mock_db):
 
 def test_generate_followup_has_signature(mock_db):
     from followup_generator import generate_followup
-    from config import CONTACT_NAME
     _, body = generate_followup(
         pi_name="Dr. Test",
         followup_number=1,
@@ -103,46 +101,4 @@ def test_generate_followup_has_signature(mock_db):
         student_profile={"skills": json.dumps(["Python"]), "top_courses": json.dumps([]), "research_interests": json.dumps([])},
         latest_paper=None,
     )
-    assert CONTACT_NAME in body
-
-
-def test_schedule_next_followup_ends_at_max(mock_db):
-    """Regression: after the max follow-up count is reached, the schedule
-    must be NULLed (off-by-one previously scheduled one extra)."""
-    from followup_scheduler import schedule_initial_followup, schedule_next_followup
-    from database import increment_followup_count
-    inv_id = _create_investigator(mock_db)
-    schedule_initial_followup(inv_id, "2026-08-10", interval_days=7, max_followups=1)
-    increment_followup_count(inv_id)  # first follow-up sent -> count = 1
-    schedule_next_followup(inv_id, interval_days=7, max_followups=1)
-    cursor = mock_db.cursor()
-    cursor.execute("SELECT next_followup_date FROM pipeline_status WHERE investigator_id = ?", (inv_id,))
-    assert cursor.fetchone()[0] is None
-
-
-def test_schedule_next_followup_advances_within_limit(mock_db):
-    from followup_scheduler import schedule_initial_followup, schedule_next_followup
-    from database import increment_followup_count
-    inv_id = _create_investigator(mock_db)
-    schedule_initial_followup(inv_id, "2026-08-10", interval_days=7, max_followups=3)
-    increment_followup_count(inv_id)  # count = 1, under max -> still scheduled
-    schedule_next_followup(inv_id, interval_days=7, max_followups=3)
-    cursor = mock_db.cursor()
-    cursor.execute("SELECT next_followup_date FROM pipeline_status WHERE investigator_id = ?", (inv_id,))
-    assert cursor.fetchone()[0] is not None
-
-
-def test_get_due_followups_claim_excludes_claimed(mock_db):
-    """Regression: get_due_followups(claim=True) flags rows so a concurrent
-    caller cannot claim the same follow-ups twice."""
-    from followup_scheduler import schedule_initial_followup, get_due_followups, clear_followup_sending
-    from datetime import date, timedelta
-    inv_id = _create_investigator(mock_db)
-    schedule_initial_followup(inv_id, (date.today() - timedelta(days=10)).isoformat())
-    due = get_due_followups(claim=True)
-    assert any(r["id"] == inv_id for r in due)
-    due_again = get_due_followups(claim=True)
-    assert not any(r["id"] == inv_id for r in due_again)
-    clear_followup_sending(inv_id)
-    due_released = get_due_followups(claim=True)
-    assert any(r["id"] == inv_id for r in due_released)
+    assert "Test Student" in body

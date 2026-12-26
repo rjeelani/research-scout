@@ -1,8 +1,8 @@
 """Tests for email_discovery module."""
 
 import pytest
-from unittest.mock import patch, MagicMock
-from email_discovery import EmailDiscovery, JUNK_PREFIXES
+from unittest.mock import patch
+from email_discovery import EmailDiscovery
 
 
 class TestEmailDiscovery:
@@ -63,7 +63,7 @@ class TestIsInstitutionalEmail:
 
     def test_rejects_gmail(self):
         from email_discovery import _is_institutional_email
-        assert _is_institutional_email("emeslin1020@gmail.com") is False
+        assert _is_institutional_email("someone@gmail.com") is False
 
     def test_rejects_government(self):
         from email_discovery import _is_institutional_email
@@ -93,9 +93,16 @@ class TestIsInstitutionalEmail:
         from email_discovery import _is_institutional_email
         assert _is_institutional_email("test@shaw.ca") is False
 
-    def test_rejects_uhn(self):
+    @pytest.mark.parametrize("domain", ["uhn.ca", "sickkids.ca", "camh.ca", "sunnybrook.ca", "sri.utoronto.ca",
+                                        "lunenfeld.ca", "oicr.on.ca", "unityhealth.to"])
+    def test_accepts_research_hospitals(self, domain):
         from email_discovery import _is_institutional_email
-        assert _is_institutional_email("test@uhn.ca") is False
+        assert _is_institutional_email(f"test@{domain}") is True
+
+    @pytest.mark.parametrize("domain", ["sickkids.ca.evil.com", "notsickkids.ca", "evil-uhn.ca"])
+    def test_rejects_lookalikes(self, domain):
+        from email_discovery import _is_institutional_email
+        assert _is_institutional_email(f"test@{domain}") is False
 
     def test_rejects_vha(self):
         from email_discovery import _is_institutional_email

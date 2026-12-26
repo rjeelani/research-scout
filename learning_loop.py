@@ -1,5 +1,4 @@
 import logging
-from datetime import datetime
 from database import get_connection, log_email_event
 
 logger = logging.getLogger(__name__)
@@ -9,20 +8,8 @@ def log_sent(investigator_id, email_variant=None, metadata=None):
     log_email_event(investigator_id, "sent", email_variant=email_variant, metadata=metadata)
 
 
-def log_delivered(investigator_id, metadata=None):
-    log_email_event(investigator_id, "delivered", metadata=metadata)
-
-
-def log_opened(investigator_id, metadata=None):
-    log_email_event(investigator_id, "opened", metadata=metadata)
-
-
 def log_replied(investigator_id, metadata=None):
     log_email_event(investigator_id, "replied", metadata=metadata)
-
-
-def log_bounced(investigator_id, metadata=None):
-    log_email_event(investigator_id, "bounced", metadata=metadata)
 
 
 def get_send_stats():

@@ -66,3 +66,33 @@ def test_match_sorted_by_score(mock_db, sample_student_profile, matching_investi
     assert len(results) >= 2
     scores = [m.score for m in results]
     assert scores == sorted(scores, reverse=True)
+
+
+def test_fit_beats_being_easy_to_reach(make_pi):
+    from database import insert_publications, insert_student_profile
+    from matching import match_student_to_professors
+    reachable = make_pi("Ann Lee", "ann.lee@utoronto.ca", keywords="chemistry", lab_status="accepting")
+    insert_publications(reachable["id"], [{"title": f"Water chemistry {i}", "year": 2099, "pmid": str(i)} for i in range(9)])
+    fits = make_pi("Bob Jones", "", keywords="")
+    insert_publications(fits["id"], [{"title": f"Hippocampal neurons {i}", "year": 2099, "pmid": str(i)} for i in range(4)])
+    student = insert_student_profile({"name": "T", "research_interests": json.dumps([{"topic": "neuroscience", "confidence": 1}])})
+    assert [m.name for m in match_student_to_professors(student)][0] == "Bob Jones"
+
+
+@pytest.mark.parametrize("interest,text,expected", [
+    ("neuroscience", "We record hippocampal neurons", True),
+    ("neuroscience", "We study cell membranes", False),
+    ("cancer genomics", "The wheat genome", False),
+    ("cancer genomics", "Whole-genome sequencing of breast cancer", True),
+    ("bee keeping", "Urban bee-keeping", True),
+    ("ecology", "Gynecology clinics", False),
+])
+def test_interests_are_recognised(interest, text, expected):
+    from research_terms import find
+    assert bool(find(interest, text)) is expected
+
+
+def test_a_passing_mention_is_not_a_reason_to_write():
+    from research_terms import about
+    assert not about("immunology", "Fungal gene networks", "Yeast also has an immune analogue.")
+    assert about("immunology", "Fungal gene networks", "Immune cells respond. T cells do too.")

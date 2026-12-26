@@ -3,6 +3,9 @@ import time
 import logging
 import xml.etree.ElementTree as ET
 import requests
+from datetime import date
+
+from scraper.base import EMAIL_RE, _plain, name_parts, pick_email
 from database import get_connection, insert_publications, update_investigator
 
 logger = logging.getLogger(__name__)
@@ -19,163 +22,179 @@ FUNDING_PATTERNS = [
 ]
 
 
-def enrich_with_pubmed(batch_size: int = 50) -> int:
-    """Enrich investigators with PubMed publications.
+def _get(url, params):
+    import config
+    params = {"db": "pubmed", "retmode": "xml", **params}
+    if config.NCBI_API_KEY:
+        params["api_key"] = config.NCBI_API_KEY
+    for attempt in range(3):
+        time.sleep(0.12 if config.NCBI_API_KEY else 0.4)  # NCBI allows 10 or 3 requests a second
+        resp = requests.get(url, params=params, timeout=20)
+        if resp.status_code != 429:
+            resp.raise_for_status()
+            return resp.content
+        time.sleep(3 * (attempt + 1))
+    resp.raise_for_status()
 
-    Queries PubMed for each investigator's publications, filters by author
-    name, and inserts matching publications into the database.
 
-    Args:
-        batch_size: Maximum number of investigators to process.
+def find_publications(name, limit=10):
+    """Recent papers by this person at a Toronto institution. The affiliation keeps namesakes out."""
+    first, last = name_parts(name)
+    if not first or len(last) < 2:
+        return []
+    query = f'"{last} {first}*"[Author] AND (Toronto[Affiliation] OR Mississauga[Affiliation])'
+    root = ET.fromstring(_get(PUBMED_SEARCH_URL, {"term": query, "retmax": limit, "sort": "pub_date"}))
+    pmids = [el.text for el in root.findall(".//IdList/Id") if el.text]
+    if not pmids:
+        return []
+    return _filter_pubs_by_author(_parse_pubmed_xml(_get(PUBMED_FETCH_URL, {"id": ",".join(pmids)})), first, last)
 
-    Returns:
-        Number of investigators successfully enriched.
+
+def find_people_by_interests(interests, per_interest=1000, years=4):
+    """Find which people we already know lead recent papers on each interest, and store those papers.
+
+    One search per interest covers everyone at once, instead of one search per person.
+    Returns how many people were linked to at least one paper.
     """
+    from research_terms import term_groups
     conn = get_connection()
-    cursor = conn.cursor()
-    cursor.execute("""
-        SELECT i.id, i.name, i.department
-        FROM investigators i
-        WHERE i.id NOT IN (SELECT investigator_id FROM publications)
-        AND i.email IS NOT NULL AND length(i.email) > 3
-        ORDER BY i.score DESC
-        LIMIT ?
-    """, (batch_size,))
-    investigators = cursor.fetchall()
+    people = {}
+    for row in conn.execute("SELECT id, name FROM investigators"):
+        first, last = name_parts(row["name"])
+        if first and len(last) > 1:
+            people.setdefault(last, []).append((row["id"], first))
     conn.close()
 
-    enriched = 0
-    for inv in investigators:
-        name = inv["name"]
-        inv_id = inv["id"]
-
-        if not name or len(name.split()) < 2:
-            continue
-
-        parts = name.split()
-        last_name = parts[-1]
-        first_name = parts[0] if len(parts) > 1 else ""
-
-        if not first_name:
-            continue
-
-        query = f'{last_name} {first_name}[Author]'
-
-        params = {
-            "db": "pubmed",
-            "term": query,
-            "retmax": 10,
-        }
-
+    found, since = {}, date.today().year - years
+    for interest in interests:
+        words = " AND ".join("(" + " OR ".join(f'"{t}"[Title/Abstract]' for t in group) + ")"
+                             for group in term_groups(interest))
+        query = (f"{words} AND (Toronto[Affiliation] OR Mississauga[Affiliation] OR Scarborough[Affiliation]) "
+                 f"AND {since}:3000[dp]")
         try:
-            time.sleep(REQUEST_DELAY)
-            resp = requests.get(PUBMED_SEARCH_URL, params={**params, "retmode": "xml"}, timeout=10)
-            resp.raise_for_status()
-            root = ET.fromstring(resp.content)
-            id_list = root.findall(".//Id")
-            pmids = [id_el.text for id_el in id_list if id_el.text]
-
-            if pmids:
-                time.sleep(REQUEST_DELAY)
-                fetch_resp = requests.get(
-                    PUBMED_FETCH_URL,
-                    params={"db": "pubmed", "id": ",".join(pmids), "retmode": "xml"},
-                    timeout=10,
-                )
-                fetch_resp.raise_for_status()
-                pubs = _parse_pubmed_xml(fetch_resp.content)
-
-                filtered_pubs = _filter_pubs_by_author(pubs, first_name, last_name)
-
-                if filtered_pubs:
-                    insert_publications(inv_id, filtered_pubs)
-                    enriched += 1
-
-                    funding = _extract_funding(filtered_pubs)
-                    if funding:
-                        from database import update_investigator
-                        update_investigator(inv_id, grant_funding=funding)
-        except requests.Timeout:
-            logger.warning(f"PubMed timeout for {name}")
-        except requests.HTTPError as e:
-            status = e.response.status_code if e.response is not None else None
-            if status == 429:
-                logger.warning(f"PubMed rate limited, waiting 5s")
-                time.sleep(5)
-            else:
-                logger.warning(f"PubMed HTTP error for {name}: {e}")
+            root = ET.fromstring(_get(PUBMED_SEARCH_URL, {"term": query, "retmax": per_interest, "sort": "relevance"}))
+            pmids = [el.text for el in root.findall(".//IdList/Id") if el.text]
+            papers = []
+            for i in range(0, len(pmids), 100):
+                papers += _parse_pubmed_xml(_get(PUBMED_FETCH_URL, {"id": ",".join(pmids[i:i + 100])}))
         except Exception as e:
-            logger.warning(f"PubMed enrichment failed for {name}: {e}")
+            logger.warning("PubMed search for '%s' failed: %s", interest, e)
+            continue
+        for paper in papers:
+            for inv_id in _known_leads(paper, people):
+                found.setdefault(inv_id, {})[paper["pmid"]] = paper
+    for inv_id, papers in found.items():
+        insert_publications(inv_id, list(papers.values()))
+        _keep_printed_address(inv_id, list(papers.values()))
+    return len(found)
 
-    return enriched
+
+def _keep_printed_address(investigator_id, papers):
+    """Store the address a paper prints beside this author, if we have none. Newest paper first."""
+    from database import get_investigator
+    from email_discovery import _is_institutional_email
+    person = get_investigator(investigator_id)
+    if not person or person.get("email"):
+        return
+    first, last = name_parts(person["name"])
+    for paper in sorted(papers, key=lambda p: p.get("year") or 0, reverse=True):
+        for author, place in (paper.get("affiliations") or {}).items():
+            if not first or not _is_author(author, first, last):
+                continue
+            email, quality = pick_email(person["name"], EMAIL_RE.findall(place or ""))
+            if quality in ("exact", "initials", "partial") and _is_institutional_email(email):
+                update_investigator(investigator_id, email=email, email_verified=quality, email_source="pubmed_affiliation")
+                return
+
+
+def _known_leads(paper, people):
+    """Ids of known people who are first or last author, from a Toronto address, with a full matching name."""
+    ids = set()
+    for author in {a for a in (paper["authors"][:1] + paper["authors"][-1:])}:
+        words = _plain(author).split()
+        if len(words) < 2 or len(re.sub(r"[^a-z]", "", words[0])) < 2:
+            continue  # an initial is not enough to tell people apart
+        if not re.search(r"Toronto|Mississauga|Scarborough", (paper.get("affiliations") or {}).get(author) or ""):
+            continue
+        last = re.sub(r"[^a-z]", "", words[-1])
+        same = [(inv_id, first) for inv_id, first in people.get(last, [])
+                if len(first) > 1 and _is_author(author, first, last)]
+        if len({first for _, first in same}) == 1:  # "Dan Lee" and "Daniel Lee" may be two people, so skip those
+            ids.update(inv_id for inv_id, _ in same)
+    return ids
+
+
+def find_affiliation_emails(name):
+    """Every address printed in the affiliations of this person's recent Toronto papers."""
+    first, last = name_parts(name)
+    if not first or len(last) < 2:
+        return []
+    query = f'"{last} {first}*"[Author] AND Toronto[Affiliation]'
+    root = ET.fromstring(_get(PUBMED_SEARCH_URL, {"term": query, "retmax": 5, "sort": "pub_date"}))
+    pmids = [el.text for el in root.findall(".//IdList/Id") if el.text]
+    if not pmids:
+        return []
+    papers = ET.fromstring(_get(PUBMED_FETCH_URL, {"id": ",".join(pmids)}))
+    return [e for a in papers.findall(".//Affiliation") for e in EMAIL_RE.findall(a.text or "")]
+
+
+def enrich_with_pubmed(batch_size: int = 50) -> int:
+    """Look up papers for PIs not checked in the last 30 days. Returns how many got papers."""
+    conn = get_connection()
+    investigators = conn.execute("""
+        SELECT id, name FROM investigators
+        WHERE pubmed_checked IS NULL OR pubmed_checked < date('now', '-30 days')
+        ORDER BY pubmed_checked IS NOT NULL, score DESC LIMIT ?
+    """, (batch_size,)).fetchall()
+    conn.close()
+
+    return sum(look_up_papers(inv["id"], inv["name"]) for inv in investigators)
+
+
+def look_up_papers(investigator_id, name):
+    """Fetch and store one person's recent papers. Returns whether any were found."""
+    try:
+        pubs = find_publications(name)
+    except Exception as e:
+        logger.warning("PubMed lookup failed for %s: %s", name, e)
+        return False
+    updates = {"pubmed_checked": date.today().isoformat()}
+    if pubs:
+        insert_publications(investigator_id, pubs)
+        _keep_printed_address(investigator_id, pubs)
+        funding = _extract_funding(pubs)
+        if funding:
+            updates["grant_funding"] = funding
+    update_investigator(investigator_id, **updates)
+    return bool(pubs)
+
+
+def _is_author(author, first, last):
+    """Whether a PubMed author ("Jane A Smith") is this person. Both names must agree."""
+    words = [re.sub(r"[^a-z]", "", w) for w in _plain(author).split()]
+    words = [w for w in words if w]
+    if len(words) < 2 or words[-1] != last:
+        return False
+    given = words[0]
+    if len(given) == 1 or len(first) == 1:
+        return given[0] == first[0]
+    return given == first or (min(len(given), len(first)) >= 3 and (given.startswith(first) or first.startswith(given)))
 
 
 def _filter_pubs_by_author(pubs, first_name, last_name):
-    """Filter publications to only those where the author is listed.
+    """Keep only papers this person is an author of. No author list means no evidence, so drop it."""
+    first, last = name_parts(f"{first_name} {last_name}")
 
-    Uses exact name matching (word-boundary aware) with position preference
-    for first/last/corresponding author positions.
-    """
-    filtered = []
-    last_lower = last_name.lower().strip()
-    first_lower = first_name.lower().strip()
+    def written_by_them(pub):
+        for author in pub["authors"] if isinstance(pub.get("authors"), list) else []:
+            if _is_author(author, first, last):
+                place = (pub.get("affiliations") or {}).get(author)
+                # The search matches any author's address, so check this author's own.
+                if place is None or re.search(r"Toronto|Mississauga|Scarborough", place):
+                    return True
+        return False
 
-    for pub in pubs:
-        authors_raw = pub.get("authors", "")
-        if not authors_raw:
-            filtered.append(pub)
-            continue
-
-        if isinstance(authors_raw, list):
-            author_list = [a.strip() for a in authors_raw if a.strip()]
-        else:
-            author_list = [a.strip() for a in str(authors_raw).split(",") if a.strip()]
-
-        if not author_list:
-            filtered.append(pub)
-            continue
-
-        target_variants = _build_name_variants(first_lower, last_lower)
-
-        matched = False
-        matched_position = -1
-
-        for idx, author in enumerate(author_list):
-            author_lower = author.lower()
-            for variant in target_variants:
-                if variant in author_lower:
-                    matched = True
-                    matched_position = idx
-                    break
-            if matched:
-                break
-
-        if matched:
-            pub["_author_match_position"] = matched_position
-            filtered.append(pub)
-
-    filtered.sort(key=lambda p: p.get("_author_match_position", 99))
-    for pub in filtered:
-        pub.pop("_author_match_position", None)
-
-    return filtered
-
-
-def _build_name_variants(first_lower, last_lower):
-    """Build all reasonable name variants for matching."""
-    variants = set()
-    variants.add(f"{first_lower} {last_lower}")
-    variants.add(f"{last_lower}, {first_lower}")
-    variants.add(f"{first_lower[0]} {last_lower}" if first_lower else "")
-    variants.add(f"{first_lower} {last_lower[0]}" if last_lower else "")
-    variants.add(f"{last_lower}" if last_lower else "")
-    variants.add(f"{first_lower}" if first_lower else "")
-    if len(first_lower) > 1:
-        variants.add(f"{first_lower[:len(first_lower)//2+1]} {last_lower}")
-    if len(last_lower) > 1:
-        variants.add(f"{first_lower} {last_lower[:len(last_lower)//2+1]}")
-    variants.discard("")
-    return variants
+    return [p for p in pubs if first and written_by_them(p)]
 
 
 def _parse_pubmed_xml(xml_content):
@@ -187,27 +206,12 @@ def _parse_pubmed_xml(xml_content):
             title_el = article.find(".//ArticleTitle")
             title = "".join(title_el.itertext()) if title_el is not None else ""
 
-            abstract_el = article.find(".//AbstractText")
-            abstract = ""
-            if abstract_el is not None:
-                abstract_parts = []
-                for child in abstract_el:
-                    if child.tag == "AbstractText":
-                        label = child.get("Label", "")
-                        text = "".join(child.itertext())
-                        if label:
-                            abstract_parts.append(f"{label}: {text}")
-                        else:
-                            abstract_parts.append(text)
-                if not abstract_parts:
-                    abstract = "".join(abstract_el.itertext())
-                else:
-                    abstract = " ".join(abstract_parts)
-
-            if not abstract:
-                abstract_text_el = article.find(".//Abstract/AbstractText")
-                if abstract_text_el is not None:
-                    abstract = "".join(abstract_text_el.itertext())
+            sections = []
+            for el in article.findall(".//Abstract/AbstractText"):
+                text = "".join(el.itertext()).strip()
+                if text:
+                    sections.append(f"{el.get('Label')}: {text}" if el.get("Label") else text)
+            abstract = " ".join(sections)
 
             journal_el = article.find(".//Journal/Title")
             journal = journal_el.text if journal_el is not None else ""
@@ -223,12 +227,13 @@ def _parse_pubmed_xml(xml_content):
             pmid = pmid_el.text if pmid_el is not None else ""
 
             doi = ""
-            for id_el in article.findall(".//ArticleId"):
+            for id_el in article.findall("./PubmedData/ArticleIdList/ArticleId"):
                 if id_el.get("IdType") == "doi":
                     doi = id_el.text or ""
                     break
 
             authors = []
+            affiliations = {}
             for author_el in article.findall(".//Author"):
                 last = author_el.find("LastName")
                 first = author_el.find("ForeName")
@@ -238,6 +243,8 @@ def _parse_pubmed_xml(xml_content):
                         author_name = f"{first.text} {author_name}"
                     if author_name.strip():
                         authors.append(author_name.strip())
+                        places = " ".join(a.text or "" for a in author_el.findall(".//Affiliation"))
+                        affiliations[author_name.strip()] = places
 
             mesh_terms = []
             for mesh_el in article.findall(".//MeshHeading/DescriptorName"):
@@ -258,6 +265,7 @@ def _parse_pubmed_xml(xml_content):
                     "pmid": pmid,
                     "doi": doi,
                     "authors": authors,
+                    "affiliations": affiliations,
                     "mesh_terms": mesh_terms,
                     "author_keywords": author_keywords,
                 })
@@ -278,151 +286,3 @@ def _extract_funding(pubs):
                 if len(clean) > 5 and clean not in funding_sources:
                     funding_sources.append(clean)
     return funding_sources[:10] if funding_sources else []
-
-
-def enrich_publications_with_citations(batch_size=50):
-    conn = get_connection()
-    cursor = conn.cursor()
-    cursor.execute("""
-        SELECT DISTINCT investigator_id
-        FROM publications
-        WHERE citation_count IS NULL
-        LIMIT ?
-    """, (batch_size,))
-    inv_ids = [row["investigator_id"] for row in cursor.fetchall()]
-    conn.close()
-
-    for inv_id in inv_ids:
-        pubs = _get_publications_for_citation_lookup(inv_id)
-        for pub in pubs:
-            if pub.get("doi"):
-                citations = _lookup_citation_count(pub["doi"])
-                if citations is not None:
-                    _update_citation_count(pub["id"], citations)
-
-    return len(inv_ids)
-
-
-def _get_publications_for_citation_lookup(investigator_id):
-    conn = get_connection()
-    cursor = conn.cursor()
-    cursor.execute("""
-        SELECT id, doi FROM publications
-        WHERE investigator_id = ? AND doi IS NOT NULL AND doi != ''
-    """, (investigator_id,))
-    rows = cursor.fetchall()
-    conn.close()
-    return [dict(r) for r in rows]
-
-
-def _lookup_citation_count(doi):
-    try:
-        url = f"https://api.semanticscholar.org/graph/v1/paper/DOI:{doi}?fields=citationCount"
-        time.sleep(0.5)
-        resp = requests.get(url, timeout=10)
-        if resp.status_code == 200:
-            data = resp.json()
-            return data.get("citationCount")
-    except Exception:
-        pass
-    return None
-
-
-def _update_citation_count(pub_id, citation_count):
-    conn = get_connection()
-    cursor = conn.cursor()
-    cursor.execute("UPDATE publications SET citation_count = ? WHERE id = ?", (citation_count, pub_id))
-    conn.commit()
-    conn.close()
-
-
-def enrich_with_pubmed_burst(batch_size=200, delay_seconds=1.5):
-    """Large enrichment pass with configurable rate limiting.
-
-    Args:
-        batch_size: Number of PIs to process (default 200)
-        delay_seconds: Delay between API calls (default 1.5s without API key)
-    """
-    from config import _config
-
-    api_key = _config.get("ncbi_api_key", "")
-    requests_per_second = _config.get("pubmed_requests_per_second", 3)
-
-    if api_key:
-        delay_seconds = max(0.1, 1.0 / requests_per_second)
-    else:
-        delay_seconds = max(delay_seconds, 1.0 / min(requests_per_second, 3))
-
-    logger.info(f"Starting PubMed burst enrichment: batch_size={batch_size}, delay={delay_seconds:.2f}s, api_key={'yes' if api_key else 'no'}")
-
-    conn = get_connection()
-    cursor = conn.cursor()
-    cursor.execute("""
-        SELECT i.id, i.name, i.department
-        FROM investigators i
-        WHERE i.id NOT IN (SELECT investigator_id FROM publications)
-        ORDER BY i.score DESC
-        LIMIT ?
-    """, (batch_size,))
-    investigators = cursor.fetchall()
-    conn.close()
-
-    enriched = 0
-    for i, inv in enumerate(investigators):
-        name = inv["name"]
-        inv_id = inv["id"]
-
-        if not name or len(name.split()) < 2:
-            continue
-
-        parts = name.split()
-        last_name = parts[-1]
-        first_name = parts[0] if len(parts) > 1 else ""
-
-        if not first_name:
-            continue
-
-        query = f'{last_name} {first_name}[Author]'
-
-        params = {
-            "db": "pubmed",
-            "term": query,
-            "retmax": 10,
-        }
-        if api_key:
-            params["api_key"] = api_key
-
-        try:
-            time.sleep(delay_seconds)
-            resp = requests.get(PUBMED_SEARCH_URL, params={**params, "retmode": "xml"}, timeout=10)
-            resp.raise_for_status()
-            root = ET.fromstring(resp.content)
-            id_list = root.findall(".//Id")
-            pmids = [id_el.text for id_el in id_list if id_el.text]
-
-            if pmids:
-                time.sleep(delay_seconds)
-                fetch_params = {"db": "pubmed", "id": ",".join(pmids), "retmode": "xml"}
-                if api_key:
-                    fetch_params["api_key"] = api_key
-                fetch_resp = requests.get(PUBMED_FETCH_URL, params=fetch_params, timeout=10)
-                fetch_resp.raise_for_status()
-                pubs = _parse_pubmed_xml(fetch_resp.content)
-                filtered_pubs = _filter_pubs_by_author(pubs, first_name, last_name)
-
-                if filtered_pubs:
-                    insert_publications(inv_id, filtered_pubs)
-                    enriched += 1
-
-                    funding = _extract_funding(filtered_pubs)
-                    if funding:
-                        update_investigator(inv_id, grant_funding=funding)
-
-            if (i + 1) % 50 == 0:
-                logger.info(f"Burst progress: {i + 1}/{len(investigators)} checked, {enriched} enriched")
-
-        except Exception as e:
-            logger.warning(f"PubMed burst failed for {name}: {e}")
-
-    logger.info(f"PubMed burst complete: {enriched}/{len(investigators)} enriched")
-    return enriched

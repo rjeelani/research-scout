@@ -1,192 +1,80 @@
-import re
-import json
+"""Write follow-up emails."""
 import logging
-import requests
-from datetime import date, timedelta
-from config import CONTACT_NAME, CONTACT_STUDENT_NUMBER, CONTACT_PHONE, SENDER_EMAIL, OLLAMA_MODEL, OLLAMA_BASE_URL
+from datetime import date, datetime
+
+import config
+import ollama_client
 
 logger = logging.getLogger(__name__)
 
+_BANNED = ("just following up", "checking in", "circling back", "hope you're well", "hope this email finds you")
+
 
 def _get_last_name(full_name):
-    if not full_name:
-        return ""
-    name = full_name.strip()
-    if "," in name:
-        return name.split(",", 1)[0].strip()
-    parts = name.split()
-    return parts[-1] if parts else name
+    from email_generator import _get_last_name as last_name
+    return last_name(full_name)
 
 
 def _days_ago_text(date_contacted):
-    if not date_contacted:
-        return "recently"
     try:
-        if isinstance(date_contacted, str):
-            contacted = date.fromisoformat(date_contacted)
-        else:
-            contacted = date_contacted
-        days = (date.today() - contacted).days
-    except Exception:
+        contacted = datetime.fromisoformat(str(date_contacted)).date()
+    except ValueError:
         return "recently"
-
+    days = (date.today() - contacted).days
     if days <= 1:
-        return "yesterday"
-    elif days <= 7:
-        return "last week"
-    elif days <= 14:
+        return "recently"
+    if days <= 6:
+        return "a few days ago"
+    if days <= 10:
+        return "about a week ago"
+    if days <= 17:
         return "about two weeks ago"
-    elif days <= 21:
+    if days <= 24:
         return "about three weeks ago"
-    elif days <= 30:
+    if days <= 45:
         return "about a month ago"
-    else:
-        return f"{days} days ago"
+    return "a while ago"
 
 
-def generate_followup(pi_name, followup_number, original_email=None,
-                      date_contacted=None, department=None,
-                      student_profile=None, latest_paper=None):
-    """Generate a follow-up email. Returns (subject, body)."""
+def _signature():
+    return "\n".join(x for x in ("Best,", config.CONTACT_NAME, config.SENDER_EMAIL) if x)
+
+
+def generate_followup(pi_name, followup_number, original_email=None, date_contacted=None, department=None,
+                      student_profile=None, latest_paper=None, original_subject=None):
+    """Return (subject, body)."""
     last_name = _get_last_name(pi_name)
-
-    if followup_number == 1:
-        result = _generate_followup_ollama(
-            pi_name, followup_number, original_email, date_contacted,
-            department, student_profile, latest_paper
-        )
-        if result:
-            return result
-        return _generate_followup_1_template(last_name, original_email, date_contacted,
-                                              student_profile, latest_paper)
-    else:
-        result = _generate_followup_ollama(
-            pi_name, followup_number, original_email, date_contacted,
-            department, student_profile, latest_paper
-        )
-        if result:
-            return result
-        return _generate_followup_2_template(last_name, original_email, date_contacted)
+    subject = original_subject or "Undergraduate research in your lab"
+    if not subject.lower().startswith("re:"):
+        subject = f"Re: {subject}"
+    text = _ollama_text(followup_number, original_email, date_contacted) or _template_text(followup_number, date_contacted)
+    return subject, f"Dear Dr. {last_name},\n\n{text}\n\n{_signature()}"
 
 
-def _generate_followup_ollama(pi_name, followup_number, original_email,
-                               date_contacted, department, student_profile, latest_paper):
-    """Generate follow-up using Ollama. Returns (subject, body) or None."""
-    last_name = _get_last_name(pi_name)
-    days_text = _days_ago_text(date_contacted)
-
-    hook = ""
-    if latest_paper:
-        paper_title = latest_paper.get("title", "")
-        journal = latest_paper.get("journal", "")
-        year = latest_paper.get("year", "")
-        if paper_title:
-            hook = f"Recent paper: \"{paper_title}\" in {journal} ({year})"
-
-    if student_profile:
-        try:
-            top_courses = json.loads(student_profile.get("top_courses", "[]") or "[]")
-            if top_courses:
-                recent_course = top_courses[0].get("course", "")
-                if recent_course and not hook:
-                    hook = f"Completed course: {recent_course}"
-        except Exception:
-            pass
-
-    if not hook:
-        hook = "New development in the field or a relevant conference/workshop"
-
-    original_question = ""
-    if original_email:
-        sentences = re.split(r'[.!?]+', original_email)
-        for s in sentences:
-            s = s.strip()
-            if s.endswith("?") and len(s) > 20:
-                original_question = s
-                break
-
-    prompt = f"""Write follow-up #{followup_number} to a cold research email that received no reply.
-
-Original email sent: {days_text}
-PI Name: Professor {last_name}
-Department: {department or 'Unknown'}
-Original research question: {original_question or 'Not available'}
-
-New hook to open with:
-{hook}
-
-RULES:
-- Under 100 words total
-- Do NOT say: "I wanted to follow up", "checking in", "circling back", "just following up", "I hope you're well"
-- Open sentence references the NEW hook only — not the original email
-- One sentence naturally acknowledges the prior message
-- End with the same research question from the original, slightly reworded
-- Tone: peer curiosity, not supplication
-- Sign off as {CONTACT_NAME}
-
-Return ONLY valid JSON:
-{{"subject": "Re: {{original_subject}}", "body": "string", "word_count": integer}}"""
-
-    try:
-        resp = requests.post(
-            f"{OLLAMA_BASE_URL}/api/generate",
-            json={
-                "model": OLLAMA_MODEL,
-                "prompt": prompt,
-                "stream": False,
-                "options": {
-                    "temperature": 0.7,
-                    "top_p": 0.9,
-                    "num_predict": 300,
-                },
-            },
-            timeout=60,
-        )
-        if resp.status_code == 200:
-            raw = resp.json().get("response", "").strip()
-            raw = re.sub(r'^```(?:json)?\s*', '', raw)
-            raw = re.sub(r'\s*```$', '', raw)
-
-            parsed = json.loads(raw)
-            subject = parsed.get("subject", f"Re: research inquiry")
-            body = parsed.get("body", "")
-            word_count = len(body.split())
-
-            if word_count <= 120 and body.strip().endswith("?"):
-                return subject, body
-
-    except Exception as e:
-        logger.debug(f"Ollama follow-up generation failed: {e}")
-
-    return None
+def _template_text(number, date_contacted):
+    when = _days_ago_text(date_contacted)
+    if number == 1:
+        return (f"I emailed you {when} about undergraduate research in your lab, and I'm still very interested. "
+                "If you have a moment, could you let me know whether you expect to have any openings?")
+    return ("I know you're busy, so I'll keep this short. If there's no space in your lab right now, I completely "
+            "understand. If someone else would be better to ask, I'd be grateful for a pointer. Thank you for your time.")
 
 
-def _generate_followup_1_template(last_name, original_email, date_contacted,
-                                   student_profile, latest_paper):
-    """Template-based follow-up #1."""
-    days_text = _days_ago_text(date_contacted)
+def _ollama_text(number, original_email, date_contacted):
+    if not original_email or not ollama_client.is_available():
+        return None
+    result = ollama_client.generate_json(f"""Write follow-up #{number} to the email below, which got no reply.
+It was sent {_days_ago_text(date_contacted)}.
 
-    subject = f"Following up — research inquiry"
-    body = f"""Dear Dr. {last_name},
+ORIGINAL EMAIL:
+{original_email[:1500]}
 
-I reached out {days_text} about potential undergraduate research opportunities in your lab. I'm still very interested and would love to hear if there are any openings.
-
-Best,
-{CONTACT_NAME}
-{SENDER_EMAIL}"""
-
-    return subject, body
-
-
-def _generate_followup_2_template(last_name, original_email, date_contacted):
-    """Template-based follow-up #2 — final follow-up."""
-    subject = f"Re: research inquiry"
-    body = f"""Dear Dr. {last_name},
-
-I know you're busy, so I'll keep this short. If there are no current openings, I completely understand. Either way, thank you for your time.
-
-Best,
-{CONTACT_NAME}
-{SENDER_EMAIL}"""
-
-    return subject, body
+Rules: 30 to 70 words. Plain and polite, from an undergraduate student. Mention the earlier email once.
+Add no new facts about the student, the professor or any paper. No greeting and no sign-off.
+Return only JSON: {{"body": "..."}}""", max_tokens=250, timeout=60)
+    text = str((result or {}).get("body", "")).strip()
+    if not 20 <= len(text.split()) <= 90 or any(p in text.lower() for p in _BANNED) or "[" in text:
+        return None
+    if text.lower().startswith(("dear", "hi ", "hello")) or config.CONTACT_NAME.lower() in text.lower():
+        return None
+    return text

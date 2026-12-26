@@ -1,5 +1,4 @@
 """Tests for scoring.py — PI relevance scoring engine."""
-import pytest
 from scoring import score_investigator, KEYWORD_WEIGHTS, DEPARTMENT_TIERS, SENIORITY_SCORES
 
 
